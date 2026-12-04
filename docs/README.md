@@ -352,7 +352,7 @@ The focused status UI button/input architecture review is recorded in `docs/stat
 
 ## Development checks
 
-The firmware targets ESP-IDF v6.1 and ESP32-S3. Activate an ESP-IDF v6.1
+The firmware targets ESP-IDF v6.1.1 and ESP32-S3. Activate an ESP-IDF v6.1.1
 environment before configuring or building the project, then select the target
 with `idf.py set-target esp32s3`.
 

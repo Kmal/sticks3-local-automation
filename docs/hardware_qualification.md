@@ -25,7 +25,7 @@ Attach the serial log, `sdkconfig`, linker map, image hashes, instrument capture
 
 ## Build and flash gate
 
-1. Start from a clean ESP-IDF v6.1 environment.
+1. Start from a clean ESP-IDF v6.1.1 environment.
 2. Run `idf.py set-target esp32s3`, `idf.py build`, and `python3 tools/make_factory_image.py` using the checked-in defaults.
 3. Record the application/factory image sizes and SHA-256 hashes.
 4. Erase the device and flash the merged factory image at offset `0x0`.
