@@ -1,0 +1,30 @@
+name: StickS3 GCC Static Analysis
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gcc-static-analysis:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Analyze the default ESP32-S3 firmware
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v6.1.1
+          target: esp32s3
+          command: bash tools/ci_build_profiles.sh static-analysis
+
+      - name: Upload GCC analyzer log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sticks3-gcc-static-analysis
+          path: build-static-analysis/gcc-analyzer.log
+          if-no-files-found: error
+          retention-days: 7

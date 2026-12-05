@@ -376,6 +376,14 @@ tests/host/run_host_tests.sh
 
 ESP-IDF build/flash validation still requires an ESP-IDF environment and attached hardware.
 
+For compiler static analysis, run the **StickS3 GCC Static Analysis** workflow
+from GitHub Actions or run `bash tools/ci_build_profiles.sh static-analysis`
+after activating the ESP-IDF v6.1.1 GCC toolchain. The job builds the default
+ESP32-S3 profile with GCC `-fanalyzer` on first-party firmware sources and
+uploads the build log as `sticks3-gcc-static-analysis`. Analyzer warnings are
+reported for triage. Build errors still fail the job. Locally, the log is
+written to `build-static-analysis/gcc-analyzer.log`.
+
 ## Reference documents
 
 - M5Stack StickS3 documentation and pin map: https://docs.m5stack.com/en/core/StickS3
