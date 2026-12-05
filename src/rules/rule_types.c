@@ -196,6 +196,17 @@ bool rule_value_equal(rule_value_t left, rule_value_t right)
     }
 }
 
+bool automation_rule_same_trigger(const automation_rule_t *left, const automation_rule_t *right)
+{
+    const rule_condition_t *a = &left->when;
+    const rule_condition_t *b = &right->when;
+    return left->enabled == right->enabled && left->cooldown_ms == right->cooldown_ms &&
+           a->source == b->source && strcmp(a->source_key, b->source_key) == 0 &&
+           a->comparator == b->comparator && rule_value_equal(a->threshold, b->threshold) &&
+           a->sustain_ms == b->sustain_ms &&
+           (!rule_source_is_gpio(a->source) || rule_gpio_config_equal(&a->gpio, &b->gpio));
+}
+
 bool rule_source_is_sound(rule_source_t source)
 {
     return source == RULE_SOURCE_SOUND_RMS_DBFS || source == RULE_SOURCE_SOUND_PEAK_DBFS ||

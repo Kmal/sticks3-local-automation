@@ -157,7 +157,7 @@ static void test_rejected_pulse_does_not_retry_on_tick(void)
         snprintf(press.source_key, RULE_SOURCE_KEY_MAX, "%s", config.rules[0].when.source_key);
         s_accept_batch = false;
         ASSERT_EQ(0, rule_engine_process_fact_to_sink(&engine, &press, accept_batch, NULL));
-        ASSERT_TRUE(!engine.state[0].pending_pulse);
+        ASSERT_TRUE(!engine.state[0].observations[0].pending_pulse);
         ASSERT_EQ(0, engine.state[0].fire_count);
         ASSERT_TRUE(!engine.state[0].has_last_fire);
         ASSERT_EQ(1, engine.next_event_sequence);
@@ -179,7 +179,7 @@ static void test_sample_sustain_requires_fresh_observations(void)
     ASSERT_EQ(0, process_i32(&engine, RULE_SOURCE_SOUND_RMS_DBFS, 20, 100, events, 3));
     ASSERT_EQ(0, rule_engine_tick_to_sink(&engine, 360, accept_batch, NULL));
     ASSERT_EQ(0, rule_engine_tick_to_sink(&engine, 401, accept_batch, NULL));
-    ASSERT_TRUE(!engine.state[0].condition_true);
+    ASSERT_TRUE(!engine.state[0].observations[0].condition_true);
     ASSERT_EQ(0, process_i32(&engine, RULE_SOURCE_SOUND_RMS_DBFS, 20, 500, events, 3));
     ASSERT_EQ(0, process_i32(&engine, RULE_SOURCE_SOUND_RMS_DBFS, 20, 600, events, 3));
     ASSERT_EQ(0, process_i32(&engine, RULE_SOURCE_SOUND_RMS_DBFS, 20, 700, events, 3));
@@ -200,7 +200,7 @@ static void test_sample_sustain_requires_fresh_observations(void)
     ASSERT_TRUE(rule_engine_init(&engine, &config));
     ASSERT_EQ(0, process_i32(&engine, RULE_SOURCE_SOUND_RMS_DBFS, 20, UINT32_MAX - 100, events, 3));
     ASSERT_EQ(0, rule_engine_tick_to_sink(&engine, 250, accept_batch, NULL));
-    ASSERT_TRUE(!engine.state[0].condition_true);
+    ASSERT_TRUE(!engine.state[0].observations[0].condition_true);
 }
 
 static void test_hardware_samples_do_not_fire_on_timer(void)
@@ -228,11 +228,44 @@ static void test_hardware_samples_do_not_fire_on_timer(void)
     }
 }
 
+static size_t process_adc(rule_engine_t *engine, const char *key, int32_t mv, uint32_t uptime_ms)
+{
+    trigger_fact_t sample = fact(RULE_SOURCE_ADC_VOLTAGE_MV, mv, uptime_ms);
+    snprintf(sample.source_key, sizeof(sample.source_key), "%s", key);
+    return rule_engine_process_fact_to_sink(engine, &sample, accept_batch, NULL);
+}
+
+static void test_adc_wildcard_sustain_freshness_and_cooldown(void)
+{
+    automation_config_t config = engine_config();
+    config.rules[0].when.source = RULE_SOURCE_ADC_VOLTAGE_MV;
+    config.rules[0].when.sustain_ms = 300;
+    config.rules[0].cooldown_ms = 500;
+    rule_engine_t engine;
+    ASSERT_TRUE(rule_engine_init(&engine, &config));
+    s_accept_batch = true;
+
+    ASSERT_EQ(0, process_adc(&engine, "hat.g4", 20, 100));
+    ASSERT_EQ(0, process_adc(&engine, "hat.g5", 0, 200));
+    ASSERT_EQ(0, process_adc(&engine, "hat.g5", 20, 400));
+    ASSERT_EQ(1, process_adc(&engine, "hat.g4", 20, 400));
+    ASSERT_EQ(0, process_adc(&engine, "hat.g5", 20, 700));
+    ASSERT_EQ(1, process_adc(&engine, "hat.g5", 20, 900));
+
+    /* GPIO4's history expires while GPIO5's history stays fresh. */
+    ASSERT_EQ(0, rule_engine_tick_to_sink(&engine, 3500, accept_batch, NULL));
+    ASSERT_EQ(0, process_adc(&engine, "hat.g4", 20, 3500));
+    ASSERT_EQ(0, process_adc(&engine, "hat.g5", 20, 3500));
+    ASSERT_EQ(1, process_adc(&engine, "hat.g4", 20, 3800));
+    ASSERT_EQ(3, engine.state[0].fire_count);
+}
+
 int main(void)
 {
     test_rejected_pulse_does_not_retry_on_tick();
     test_sample_sustain_requires_fresh_observations();
     test_hardware_samples_do_not_fire_on_timer();
+    test_adc_wildcard_sustain_freshness_and_cooldown();
     test_full_buffer_still_updates_later_matching_rule_state();
     test_non_matching_fact_produces_no_events();
     test_transition_fires_once_until_false();

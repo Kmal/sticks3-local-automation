@@ -40,22 +40,33 @@ static void set_error(char *error, size_t error_len, const char *message)
 
 /* StickS3 external inputs with no reserved board function. */
 static const int s_user_gpio_pins[] = {4, 5, 6, 7, 8, 9, 10};
+static const char *const s_adc_keys[] = {"hat.g4", "hat.g5", "hat.g6", "hat.g7", "hat.g8", "grove.g9", "grove.g10"};
+_Static_assert(sizeof(s_adc_keys) / sizeof(s_adc_keys[0]) == RULE_ADC_CHANNEL_COUNT, "ADC key count");
+_Static_assert(sizeof(s_user_gpio_pins) / sizeof(s_user_gpio_pins[0]) == RULE_ADC_CHANNEL_COUNT, "ADC pin count");
 
 static bool profile_valid(rule_gpio_profile_t profile)
 {
     return profile > RULE_GPIO_PROFILE_NONE && profile < RULE_GPIO_PROFILE_COUNT;
 }
 
+int capability_adc_key_index(const char *key)
+{
+    if (key == NULL) return -1;
+    for (size_t i = 0; i < RULE_ADC_CHANNEL_COUNT; ++i) {
+        if (strncmp(key, s_adc_keys[i], RULE_SOURCE_KEY_MAX) == 0) return (int)i;
+    }
+    return -1;
+}
+
 bool capability_adc_key_matches_pin(const char *key, int pin)
 {
-    static const char *keys[] = {"hat.g4", "hat.g5", "hat.g6", "hat.g7", "hat.g8", "grove.g9", "grove.g10"};
-    return key != NULL && pin >= 4 && pin <= 10 && (key[0] == '\0' || strcmp(key, keys[pin - 4]) == 0);
+    return key != NULL && pin >= 4 && pin <= 10 &&
+           (key[0] == '\0' || strcmp(key, s_adc_keys[pin - 4]) == 0);
 }
 
 bool capability_adc_key_valid(const char *key)
 {
-    for (int pin = 4; pin <= 10; ++pin) if (capability_adc_key_matches_pin(key, pin)) return true;
-    return false;
+    return key != NULL && (key[0] == '\0' || capability_adc_key_index(key) >= 0);
 }
 
 typedef struct {

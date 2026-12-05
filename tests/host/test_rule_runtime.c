@@ -226,6 +226,51 @@ static void test_runtime_adc_source_key_matching(void)
     ASSERT_EQ(0, calls);
 }
 
+static void test_runtime_adc_wildcard_keeps_channel_transitions_separate(void)
+{
+    /* Only GPIO10 reports above 1008 mV in the host ADC fixture. */
+    automation_config_t config = hardware_runtime_config(RULE_SOURCE_ADC_VOLTAGE_MV, "", RULE_COMPARATOR_GT, rule_value_i32(1008));
+    rule_runtime_t runtime;
+    int calls = 0;
+    ASSERT_TRUE(rule_runtime_init(&runtime, &config));
+    rule_runtime_set_local_ui_sender(&runtime, fake_runtime_local_ui_sender, &calls);
+    ASSERT_TRUE(rule_runtime_poll_hardware(&runtime, 100) > 0);
+    ASSERT_EQ(1, calls);
+    ASSERT_TRUE(rule_runtime_poll_hardware(&runtime, 1100) > 0);
+    ASSERT_EQ(1, calls);
+}
+
+static void test_adc_save_preserves_running_motion_producer(void)
+{
+    fake_register_bus_reset();
+    fake_register_bus_set_reg(BOARD_BMI270_ADDR, 0x00, 0x24);
+    fake_register_bus_set_reg(BOARD_BMI270_ADDR, 0x21, 1);
+    set_fake_accel_raw(0, 0, 0);
+    automation_config_t config = hardware_runtime_config(RULE_SOURCE_BMI270_MOTION, "", RULE_COMPARATOR_EQ, rule_value_bool(true));
+    rule_runtime_t runtime;
+    int calls = 0;
+    ASSERT_TRUE(rule_runtime_init(&runtime, &config));
+    rule_runtime_set_local_ui_sender(&runtime, fake_runtime_local_ui_sender, &calls);
+    (void)rule_runtime_poll_hardware(&runtime, 100);
+    ASSERT_EQ(100, runtime.hardware_facts.motion_state.last_sample.sample_time_ms);
+    const size_t previous_bus_ops = fake_register_bus_op_count();
+
+    config.rule_count = 2;
+    config.rules[1] = hardware_runtime_config(RULE_SOURCE_ADC_VOLTAGE_MV, "grove.g9", RULE_COMPARATOR_GT, rule_value_i32(2000)).rules[0];
+    config.rules[1].id = 8;
+    ASSERT_TRUE(rule_runtime_replace_config(&runtime, &config));
+    ASSERT_EQ(1u << 9, runtime.hardware_facts.adc.gpio_mask);
+    for (size_t i = previous_bus_ops; i < fake_register_bus_op_count(); ++i) {
+        const fake_bus_op_t *op = fake_register_bus_op(i);
+        ASSERT_TRUE(!(op->type == FAKE_BUS_OP_WRITE && op->addr == BOARD_BMI270_ADDR &&
+                      op->reg == 0x7e && op->value == 0xb6));
+    }
+    ASSERT_EQ(100, runtime.hardware_facts.motion_state.last_sample.sample_time_ms);
+    set_fake_accel_raw(4000, 0, 0);
+    (void)rule_runtime_poll_hardware(&runtime, 1200);
+    ASSERT_EQ(1, calls);
+}
+
 
 static automation_config_t sound_runtime_config(rule_source_t source)
 {
@@ -469,9 +514,32 @@ static void test_same_pin_qualifiers_only_route_to_matching_rules(void)
     ASSERT_EQ(1, runtime.engine.state[1].fire_count);
     ASSERT_EQ(1, runtime.engine.state[2].fire_count);
     ASSERT_EQ(1, runtime.engine.state[3].fire_count);
-    ASSERT_EQ(40, runtime.engine.state[0].last_fact_ms);
-    ASSERT_EQ(220, runtime.engine.state[1].last_fact_ms);
-    ASSERT_EQ(260, runtime.engine.state[2].last_fact_ms);
+    ASSERT_EQ(40, runtime.engine.state[0].observations[0].last_fact_ms);
+    ASSERT_EQ(220, runtime.engine.state[1].observations[0].last_fact_ms);
+    ASSERT_EQ(260, runtime.engine.state[2].observations[0].last_fact_ms);
+}
+
+static void test_new_level_rule_gets_reading_from_existing_observer(void)
+{
+    automation_config_t config = gpio_runtime_config();
+    rule_runtime_t runtime;
+    int calls = 0;
+    ASSERT_TRUE(rule_runtime_init(&runtime, &config));
+    rule_runtime_set_local_ui_sender(&runtime, fake_runtime_local_ui_sender, &calls);
+    trigger_gpio_set_host_level(&runtime.gpio_triggers[0], true);
+    (void)rule_runtime_poll_gpio(&runtime, 0);
+    (void)rule_runtime_poll_gpio(&runtime, 10);
+    ASSERT_EQ(1, calls);
+
+    config.rule_count = 2;
+    config.rules[1] = config.rules[0];
+    config.rules[1].id = 8;
+    ASSERT_TRUE(rule_runtime_replace_config(&runtime, &config));
+    ASSERT_EQ(1, runtime.gpio_trigger_count);
+    (void)rule_runtime_poll_gpio(&runtime, 200);
+    ASSERT_EQ(2, calls);
+    ASSERT_EQ(1, runtime.engine.state[0].fire_count);
+    ASSERT_EQ(1, runtime.engine.state[1].fire_count);
 }
 
 static void test_adc_demand_and_pin_conflict(void)
@@ -590,8 +658,18 @@ static bool reject_config_commit(const automation_config_t *config, void *ctx)
 static void test_failed_commit_preserves_engine_and_gpio_ownership(void)
 {
     automation_config_t config = gpio_runtime_config();
+    config.rules[0].when.source = RULE_SOURCE_GPIO_EDGE;
+    config.rules[0].when.gpio.profile = RULE_GPIO_PROFILE_RISING_EDGE;
+    config.rules[0].when.gpio.debounce_ms = 200;
+    snprintf(config.rules[0].when.source_key, RULE_SOURCE_KEY_MAX, "gpio.edge.4");
     rule_runtime_t runtime;
     ASSERT_TRUE(rule_runtime_init(&runtime, &config));
+    int calls = 0;
+    rule_runtime_set_local_ui_sender(&runtime, fake_runtime_local_ui_sender, &calls);
+    (void)rule_runtime_poll_gpio(&runtime, 0);
+    trigger_gpio_set_host_level(&runtime.gpio_triggers[0], true);
+    (void)rule_runtime_poll_gpio(&runtime, 10);
+    ASSERT_EQ(0, calls);
     runtime.engine.state[0].fire_count = 7;
     runtime.engine.next_event_sequence = 19;
     rule_engine_t previous = runtime.engine;
@@ -603,6 +681,42 @@ static void test_failed_commit_preserves_engine_and_gpio_ownership(void)
     ASSERT_EQ(1, runtime.gpio_trigger_count);
     ASSERT_TRUE(runtime.gpio_triggers[0].enabled);
     ASSERT_EQ(previous.config.rules[0].when.gpio.pin, runtime.gpio_triggers[0].config.pin);
+    (void)rule_runtime_poll_gpio(&runtime, 209);
+    ASSERT_EQ(0, calls);
+    (void)rule_runtime_poll_gpio(&runtime, 210);
+    ASSERT_EQ(1, calls);
+    ASSERT_EQ(8, runtime.engine.state[0].fire_count);
+}
+
+static void test_adc_and_gpio_pin_handoff(void)
+{
+    automation_config_t config = hardware_runtime_config(RULE_SOURCE_ADC_VOLTAGE_MV, "hat.g4", RULE_COMPARATOR_GT, rule_value_i32(1000));
+    config.rule_count = 2;
+    config.rules[1] = gpio_runtime_config().rules[0];
+    config.rules[1].id = 8;
+    config.rules[1].enabled = false;
+    rule_runtime_t runtime;
+    ASSERT_TRUE(rule_runtime_init(&runtime, &config));
+    ASSERT_EQ(1u << 4, runtime.hardware_facts.adc.gpio_mask);
+    config.rules[0].enabled = false;
+    config.rules[1].enabled = true;
+
+    int commits = 0;
+    ASSERT_TRUE(!rule_runtime_replace_config_with_commit(&runtime, &config, reject_config_commit, &commits));
+    ASSERT_EQ(1, commits);
+    ASSERT_EQ(0, runtime.gpio_trigger_count);
+    ASSERT_TRUE(runtime.hardware_facts.adc.initialized);
+    ASSERT_EQ(1u << 4, runtime.hardware_facts.adc.gpio_mask);
+    ASSERT_TRUE(rule_runtime_replace_config(&runtime, &config));
+    ASSERT_EQ(1, runtime.gpio_trigger_count);
+    ASSERT_TRUE(!runtime.hardware_facts.adc.initialized);
+
+    config.rules[0].enabled = true;
+    config.rules[1].enabled = false;
+    ASSERT_TRUE(rule_runtime_replace_config(&runtime, &config));
+    ASSERT_EQ(0, runtime.gpio_trigger_count);
+    ASSERT_TRUE(runtime.hardware_facts.adc.initialized);
+    ASSERT_EQ(1u << 4, runtime.hardware_facts.adc.gpio_mask);
 }
 
 static void test_sensor_poll_does_not_block_rule_input_or_reconfiguration(void)
@@ -636,6 +750,7 @@ int main(void)
 {
     test_sensor_poll_does_not_block_rule_input_or_reconfiguration();
     test_failed_commit_preserves_engine_and_gpio_ownership();
+    test_adc_and_gpio_pin_handoff();
     test_repeated_button_events_respect_cooldown();
     test_all_matching_rules_deliver_all_actions_in_order();
     test_queue_overflow_rejects_whole_rule_without_consuming_transition();
@@ -644,6 +759,7 @@ int main(void)
     test_adc_demand_and_pin_conflict();
     test_repeated_gpio_edges();
     test_same_pin_qualifiers_only_route_to_matching_rules();
+    test_new_level_rule_gets_reading_from_existing_observer();
     test_gpio_initial_high_sustain();
     test_runtime_button_to_action_result();
     test_runtime_gpio_poll_to_action_result();
@@ -654,6 +770,8 @@ int main(void)
     test_runtime_usb_hardware_fact_to_action_result();
     test_runtime_bmi270_hardware_fact_to_action_result();
     test_runtime_adc_source_key_matching();
+    test_runtime_adc_wildcard_keeps_channel_transitions_separate();
+    test_adc_save_preserves_running_motion_producer();
     test_runtime_sound_rms_metrics_to_local_ui_action();
     test_runtime_sound_peak_metrics_to_local_ui_action();
     test_runtime_sound_clipped_metrics_to_local_ui_action();

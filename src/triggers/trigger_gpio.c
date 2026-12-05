@@ -22,15 +22,9 @@ static bool read_gpio_level(const trigger_gpio_t *gpio, bool *level)
     return true;
 }
 
-bool trigger_gpio_init(trigger_gpio_t *gpio, rule_source_t source, const rule_gpio_config_t *config)
+bool trigger_gpio_configure_pin(const rule_gpio_config_t *config)
 {
-    if (gpio == NULL || config == NULL || !capability_source_supported(source) ||
-        !capability_gpio_source_profile_validate(source, config, NULL, 0)) {
-        return false;
-    }
-    memset(gpio, 0, sizeof(*gpio));
-    gpio->source = source;
-    gpio->config = *config;
+    if (config == NULL || config->pin < 0 || config->pin >= 64) return false;
 #ifdef ESP_PLATFORM
     gpio_config_t io_conf = {
         .pin_bit_mask = 1ULL << (gpio_num_t)config->pin,
@@ -39,26 +33,34 @@ bool trigger_gpio_init(trigger_gpio_t *gpio, rule_source_t source, const rule_gp
         .pull_down_en = config->active_low ? GPIO_PULLDOWN_DISABLE : GPIO_PULLDOWN_ENABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
-    if (gpio_config(&io_conf) != ESP_OK) {
-        return false;
-    }
+    return gpio_config(&io_conf) == ESP_OK;
+#else
+    return true;
 #endif
-    gpio->enabled = true;
-    bool level = false;
-    (void)read_gpio_level(gpio, &level);
-    gpio->last_level = level;
-    gpio->stable_level = level;
-    gpio->last_change_ms = 0;
-    gpio->has_sample = false;
+}
+
+void trigger_gpio_release_pin(int pin)
+{
+#ifdef ESP_PLATFORM
+    (void)gpio_reset_pin((gpio_num_t)pin);
+#else
+    (void)pin;
+#endif
+}
+
+bool trigger_gpio_init(trigger_gpio_t *gpio, rule_source_t source, const rule_gpio_config_t *config)
+{
+    if (gpio == NULL || config == NULL || !capability_source_supported(source) ||
+        !capability_gpio_source_profile_validate(source, config, NULL, 0) ||
+        !trigger_gpio_configure_pin(config)) return false;
+    *gpio = (trigger_gpio_t){.source = source, .config = *config, .enabled = true};
     return true;
 }
 
 void trigger_gpio_deinit(trigger_gpio_t *gpio)
 {
     if (gpio == NULL || !gpio->enabled) return;
-#ifdef ESP_PLATFORM
-    (void)gpio_reset_pin((gpio_num_t)gpio->config.pin);
-#endif
+    trigger_gpio_release_pin(gpio->config.pin);
     gpio->enabled = false;
 }
 

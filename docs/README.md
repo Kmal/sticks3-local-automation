@@ -135,6 +135,10 @@ Flat first-rule forms, literal commands, preset objects, missing action arrays, 
 
 LCD enable, trigger, and action saves apply only the selected edit to the latest stored configuration. Reselecting the existing trigger/action preserves its parameters; changing its type applies that type's preset. Other rules, remaining actions, credentials, names, and cooldowns are preserved. Full exported snapshots retain their replacement semantics, and masked credentials are resolved against the current rule ID and action position.
 
+Across successful saves, a rule keeps its observations, fire count, and cooldown history if its ID, enabled state, trigger, and cooldown setting match. A name or action edit takes effect when the rule next fires. Event sequence numbers continue across saves within the same runtime. A rule with changed trigger settings starts with fresh observations. A rejected save leaves unchanged GPIO observers attached, including edges still being debounced.
+
+GPIO rules share a debounced observer when their source, pin, profile, polarity, and debounce match. An `adc.voltage_mv` rule with an empty source key tracks threshold transitions, sustain, and sample freshness separately for each allowed ADC pin. Each pin can qualify independently, and firings share the rule's cooldown.
+
 #### On-device setup hierarchy
 
 The onboard LCD menu uses the canonical product hierarchy for local setup:

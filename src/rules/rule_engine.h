@@ -1,6 +1,6 @@
 #pragma once
 
-#include "rule_types.h"
+#include "capability_registry.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -18,19 +18,26 @@ typedef struct {
 } rule_event_t;
 
 typedef struct {
+    bool condition_true;
+    bool fired_while_true;
+    bool pending_pulse;
+    bool has_last_fact;
+    uint32_t satisfied_since_ms;
+    uint32_t last_fact_ms;
+    rule_value_t last_value;
+} rule_condition_state_t;
+
+typedef struct {
+    /* Slot zero for a single source. Wildcard ADC rules use one slot per pin. */
+    rule_condition_state_t observations[RULE_ADC_CHANNEL_COUNT];
+    bool has_last_fire;
+    uint32_t last_fire_ms;
+    uint32_t fire_count;
+} rule_state_t;
+
+typedef struct {
     automation_config_t config;
-    struct {
-        bool condition_true;
-        bool fired_while_true;
-        uint32_t satisfied_since_ms;
-        bool has_last_fire;
-        uint32_t last_fire_ms;
-        uint32_t fire_count;
-        rule_value_t last_value;
-        bool pending_pulse;
-        bool has_last_fact;
-        uint32_t last_fact_ms;
-    } state[RULE_MAX_RULES];
+    rule_state_t state[RULE_MAX_RULES];
     uint32_t next_event_sequence;
 } rule_engine_t;
 

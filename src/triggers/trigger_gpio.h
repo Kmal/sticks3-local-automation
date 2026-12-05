@@ -19,6 +19,9 @@ typedef struct {
 #endif
 } trigger_gpio_t;
 
+/* The rule runtime coordinates ownership of physical pins shared by observers. */
+bool trigger_gpio_configure_pin(const rule_gpio_config_t *config);
+void trigger_gpio_release_pin(int pin);
 bool trigger_gpio_init(trigger_gpio_t *gpio, rule_source_t source, const rule_gpio_config_t *config);
 void trigger_gpio_deinit(trigger_gpio_t *gpio);
 bool trigger_gpio_probe(const trigger_gpio_t *gpio);
