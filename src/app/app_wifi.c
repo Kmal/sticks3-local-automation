@@ -63,7 +63,7 @@ static void copy_string(char *dst, size_t dst_size, const char *src)
     }
     const char *value = src != NULL ? src : "";
     size_t len = bounded_strlen(value, dst_size - 1u);
-    memcpy(dst, value, len);
+    memmove(dst, value, len);
     dst[len] = '\0';
 }
 

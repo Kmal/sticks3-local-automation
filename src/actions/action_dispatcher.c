@@ -333,10 +333,20 @@ action_result_t action_dispatcher_get_last_result(const action_dispatcher_t *dis
 static void action_dispatcher_worker_loop(void *arg, bool network)
 {
     action_dispatcher_t *dispatcher = (action_dispatcher_t *)arg;
+    if (dispatcher == NULL) {
+        vTaskDelete(NULL);
+        return;
+    }
+
+    const QueueHandle_t queue = network ? dispatcher->network_queue_handle : dispatcher->queue_handle;
+    if (queue == NULL) {
+        vTaskDelete(NULL);
+        return;
+    }
+
     action_job_t job;
-    QueueHandle_t queue = network ? dispatcher->network_queue_handle : dispatcher->queue_handle;
-    while (dispatcher != NULL && !dispatcher->stop_requested) {
-        if (queue != NULL && xQueueReceive(queue, &job, portMAX_DELAY) == pdPASS) {
+    while (!dispatcher->stop_requested) {
+        if (xQueueReceive(queue, &job, portMAX_DELAY) == pdPASS) {
             (void)execute_job(dispatcher, &job);
         }
     }
