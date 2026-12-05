@@ -53,6 +53,7 @@ set(APP_SRCS
 )
 set(APP_REQUIRES
     esp_system
+    esp_hw_support
     nvs_flash
     esp_netif
     esp_event

@@ -59,6 +59,7 @@ static atomic_bool s_rule_runtime_ready;
 static SemaphoreHandle_t s_rule_mutex;
 static TaskHandle_t s_rule_gpio_task;
 static TaskHandle_t s_rule_network_task;
+static TaskHandle_t s_rule_hardware_task;
 #if CONFIG_APP_SOUND_LEVEL_TRIGGERS
 static sound_level_service_t *s_sound_level_service;
 static SemaphoreHandle_t s_audio_mutex;
@@ -209,6 +210,8 @@ static action_result_t app_send_ble_rule_action(const rule_event_t *event, void 
     esp_err_t err = transport_ble_send_rule_event(event);
     if (err == ESP_ERR_INVALID_STATE) {
         result.code = ACTION_RESULT_NOT_STARTED;
+    } else if (err == ESP_ERR_INVALID_SIZE) {
+        result.code = ACTION_RESULT_BLE_MTU_TOO_SMALL;
     } else if (err != ESP_OK) {
         result.code = ACTION_RESULT_UNSUPPORTED;
     }
@@ -241,6 +244,29 @@ static void app_rule_network_state_task(void *ctx)
         const uint32_t uptime_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
         app_emit_wifi_connected_rule_fact(ready, uptime_ms);
         vTaskDelay(pdMS_TO_TICKS(250));
+    }
+}
+
+static void app_rule_hardware_poll_task(void *ctx)
+{
+    (void)ctx;
+    while (true) {
+        if (!s_rule_runtime_ready) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
+        const uint32_t uptime_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+        if (xSemaphoreTake(s_rule_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+            const uint32_t revision = s_rule_runtime.config_revision;
+            xSemaphoreGive(s_rule_mutex);
+            rule_hardware_samples_t samples;
+            rule_runtime_collect_hardware(&s_rule_runtime, uptime_ms, &samples);
+            if (samples.count > 0 && xSemaphoreTake(s_rule_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+                if (revision == s_rule_runtime.config_revision) {
+                    for (size_t i = 0; i < samples.count; ++i)
+                        (void)trigger_emit_fact(&s_rule_runtime.trigger_adapter, &samples.facts[i]);
+                }
+                xSemaphoreGive(s_rule_mutex);
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
 
@@ -289,7 +315,6 @@ static void app_rule_gpio_poll_task(void *ctx)
         const uint32_t uptime_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
         if (s_rule_mutex != NULL && xSemaphoreTake(s_rule_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
             (void)rule_runtime_poll_gpio(&s_rule_runtime, uptime_ms);
-            (void)rule_runtime_poll_hardware(&s_rule_runtime, uptime_ms);
             (void)rule_runtime_tick(&s_rule_runtime, uptime_ms);
             xSemaphoreGive(s_rule_mutex);
         }
@@ -342,6 +367,9 @@ static bool app_rule_runtime_init(void)
         ESP_LOGI(TAG, "rule runtime init: network state task %s", created == pdPASS ? "created" : "create failed");
         if (created != pdPASS) goto failed;
     }
+    if (s_rule_hardware_task == NULL &&
+        xTaskCreate(app_rule_hardware_poll_task, "rule_hardware", 4096, NULL,
+                    tskIDLE_PRIORITY + 1, &s_rule_hardware_task) != pdPASS) goto failed;
 #if CONFIG_APP_TRANSPORT_BLE_GATT_RULE_EVENTS
     if (s_rule_ble_task == NULL) {
         BaseType_t created = xTaskCreate(app_rule_ble_state_task, "rule_ble_state", 3072, NULL, tskIDLE_PRIORITY + 1, &s_rule_ble_task);
@@ -357,6 +385,7 @@ static bool app_rule_runtime_init(void)
     return true;
 failed:
     if (s_rule_gpio_task != NULL) { vTaskDelete(s_rule_gpio_task); s_rule_gpio_task = NULL; }
+    if (s_rule_hardware_task != NULL) { vTaskDelete(s_rule_hardware_task); s_rule_hardware_task = NULL; }
     if (s_rule_network_task != NULL) { vTaskDelete(s_rule_network_task); s_rule_network_task = NULL; }
 #if CONFIG_APP_TRANSPORT_BLE_GATT_RULE_EVENTS
     if (s_rule_ble_task != NULL) { vTaskDelete(s_rule_ble_task); s_rule_ble_task = NULL; }
@@ -613,17 +642,17 @@ static void app_rule_web_runtime_unlock(void *ctx)
 /* The Web UI HTTP server owns a task, URI handler table, stack, and heap
  * buffers inside esp_http_server. Keep those resources allocated only while
  * the on-device Web UI flow has explicitly enabled the service. */
-static void app_web_ui_service_changed(bool enabled, void *ctx)
+static bool app_web_ui_service_changed(bool enabled, void *ctx)
 {
     (void)ctx;
     if (enabled && !s_rule_runtime_ready) {
         status_ui_set_state(STATUS_UI_STATE_ERROR);
         ESP_LOGE(TAG, "web UI unavailable: rule runtime failed to initialize");
-        return;
+        return false;
     }
     if (!s_rule_runtime_ready) {
         ESP_LOGW(TAG, "web UI service change ignored before rule runtime is ready: %s", enabled ? "enable" : "disable");
-        return;
+        return false;
     }
 
     /* httpd_stop waits for handlers, which may need the rule mutex. */
@@ -660,6 +689,7 @@ static void app_web_ui_service_changed(bool enabled, void *ctx)
         xSemaphoreGive(s_rule_mutex);
     }
 
+    return s_rule_web.started == enabled;
 }
 
 static uint32_t app_web_auth_pending(void *ctx)
@@ -717,7 +747,7 @@ void app_main(void)
     status_ui_set_state(STATUS_UI_STATE_BOOTING);
 
     if (app_wifi_start()) {
-        ESP_LOGI(TAG, "app_main: Wi-Fi/web UI network ready or setup AP started");
+        ESP_LOGI(TAG, "app_main: saved Wi-Fi startup policy applied");
     } else {
         ESP_LOGW(TAG, "app_main: Wi-Fi/web UI network startup unavailable");
     }

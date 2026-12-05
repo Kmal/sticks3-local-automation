@@ -120,6 +120,8 @@ static esp_err_t rule_web_http_handler(httpd_req_t *req)
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "rule web request failed");
         return ESP_FAIL;
     }
+    if (config_route && req->method == HTTP_POST && strcmp(response, "{\"error\":\"configuration changed\"}") == 0)
+        httpd_resp_set_status(req, "409 Conflict");
     httpd_resp_set_type(req, strcmp(req->uri, "/") == 0 ? "text/html" : (strcmp(req->uri, "/favicon.ico") == 0 ? "image/x-icon" : "application/json"));
     esp_err_t err = httpd_resp_sendstr(req, response) == ESP_OK ? ESP_OK : ESP_FAIL;
     free(body);
@@ -437,9 +439,10 @@ static bool rule_web_get_status_json_unlocked(const rule_web_t *web, char *out, 
     resources[0] = '\0';
 #endif
     action_result_t result = rule_runtime_get_last_action_result(web->runtime);
+    const char *action_detail = result.code == ACTION_RESULT_BLE_MTU_TOO_SMALL ? "ble_mtu_too_small" : "";
     const int written = snprintf(out, out_len,
-                                 "{\"started\":%s,\"last_action\":%d,\"capabilities_ready\":true,\"http_network_ready\":%s,\"wifi\":%s,\"sound\":%s,\"resources\":{%s\"local_jobs\":%u,\"network_jobs\":%u,\"enqueue_errors\":%u}}",
-                                 web->started ? "true" : "false", (int)result.code,
+                                 "{\"started\":%s,\"last_action\":%d,\"last_action_detail\":\"%s\",\"capabilities_ready\":true,\"http_network_ready\":%s,\"wifi\":%s,\"sound\":%s,\"resources\":{%s\"local_jobs\":%u,\"network_jobs\":%u,\"enqueue_errors\":%u}}",
+                                 web->started ? "true" : "false", (int)result.code, action_detail,
                                  action_http_network_ready() ? "true" : "false", wifi, sound, resources, (unsigned)local_jobs, (unsigned)network_jobs, (unsigned)web->runtime->enqueue_errors);
     return written > 0 && (size_t)written < out_len;
 }
@@ -628,13 +631,13 @@ static bool write_rule_fields(char **cursor, size_t *remaining, const automation
     return ok && json_appendf(cursor, remaining, "]");
 }
 
-static bool write_config_json(const automation_config_t *config, char *out, size_t out_len)
+static bool write_config_json(const automation_config_t *config, uint32_t revision, char *out, size_t out_len)
 {
     if (config == NULL || out == NULL || out_len == 0) return false;
     char *cursor = out;
     size_t remaining = out_len;
-    bool ok = json_appendf(&cursor, &remaining, "{\"schema_version\":%lu,\"rule_count\":%u",
-              (unsigned long)config->schema_version, (unsigned)config->rule_count);
+    bool ok = json_appendf(&cursor, &remaining, "{\"schema_version\":%lu,\"revision\":%lu,\"rule_count\":%u",
+              (unsigned long)config->schema_version, (unsigned long)revision, (unsigned)config->rule_count);
     ok = ok && json_appendf(&cursor, &remaining, ",\"rules\":[");
     for (size_t i = 0; i < config->rule_count && ok; ++i) {
         ok = json_appendf(&cursor, &remaining, "%s{", i ? "," : "") &&
@@ -1096,12 +1099,21 @@ static bool parse_json_rule(automation_rule_t *rule, const cJSON *object)
     return true;
 }
 
-static bool make_json_config(automation_config_t *config, const char *body, const automation_config_t *current)
+static bool make_json_config(automation_config_t *config, const cJSON *root, const automation_config_t *current)
 {
-    cJSON *root = json_parse_object(body);
-    if (root == NULL) return false;
     bool ok = cJSON_GetObjectItemCaseSensitive(root, "preset") == NULL &&
               json_read_u32(root, "schema_version", &config->schema_version) && config->schema_version == RULE_CONFIG_SCHEMA_VERSION;
+    const cJSON *edit = cJSON_GetObjectItemCaseSensitive(root, "edit_rule");
+    if (edit != NULL) {
+        uint32_t id = 0;
+        if (!ok || cJSON_GetObjectItemCaseSensitive(root, "rules") != NULL ||
+            !cJSON_IsObject(edit) || !json_read_u32(edit, "id", &id) || id == 0) return false;
+        for (size_t i = 0; i < config->rule_count; ++i) {
+            if (config->rules[i].id == id)
+                return parse_json_rule(&config->rules[i], edit) && automation_config_validate(config, NULL, 0);
+        }
+        return false;
+    }
     const cJSON *rules = cJSON_GetObjectItemCaseSensitive(root, "rules");
     if (ok && rules != NULL) {
         const int count = cJSON_GetArraySize(rules);
@@ -1126,7 +1138,6 @@ static bool make_json_config(automation_config_t *config, const char *body, cons
             }
         }
     } else ok = false;
-    cJSON_Delete(root);
     return ok && automation_config_validate(config, NULL, 0);
 }
 
@@ -1195,7 +1206,9 @@ static bool rule_web_handle_request_unlocked(rule_web_t *web, rule_web_method_t 
         if (!app_wifi_status_json(status, sizeof(status))) {
             (void)snprintf(status, sizeof(status), "{\"enabled\":false}");
         }
-        const int written = snprintf(out, out_len, "{\"ok\":%s,\"status\":%s}", ok ? "true" : "false", status);
+        const char *error = app_wifi_last_persistence_failed() ? "wifi_settings_save_failed" : "wifi_operation_failed";
+        const int written = snprintf(out, out_len, "{\"ok\":%s,\"status\":%s%s%s%s}", ok ? "true" : "false", status,
+                                     ok ? "" : ",\"error\":\"", ok ? "" : error, ok ? "" : "\"");
         return written > 0 && (size_t)written < out_len;
     }
     if (method == RULE_WEB_METHOD_POST && strcmp(path, "/api/wifi/forget") == 0) {
@@ -1204,7 +1217,9 @@ static bool rule_web_handle_request_unlocked(rule_web_t *web, rule_web_method_t 
         if (!app_wifi_status_json(status, sizeof(status))) {
             (void)snprintf(status, sizeof(status), "{\"enabled\":false}");
         }
-        const int written = snprintf(out, out_len, "{\"ok\":%s,\"status\":%s}", ok ? "true" : "false", status);
+        const char *error = app_wifi_last_persistence_failed() ? "wifi_settings_save_failed" : "wifi_operation_failed";
+        const int written = snprintf(out, out_len, "{\"ok\":%s,\"status\":%s%s%s%s}", ok ? "true" : "false", status,
+                                     ok ? "" : ",\"error\":\"", ok ? "" : error, ok ? "" : "\"");
         return written > 0 && (size_t)written < out_len;
     }
     if (method == RULE_WEB_METHOD_POST && strcmp(path, "/api/wifi/ap") == 0) {
@@ -1255,7 +1270,9 @@ static bool rule_web_handle_request_unlocked(rule_web_t *web, rule_web_method_t 
         if (!app_wifi_status_json(status, sizeof(status))) {
             (void)snprintf(status, sizeof(status), "{\"enabled\":false}");
         }
-        const int written = snprintf(out, out_len, "{\"ok\":%s,\"status\":%s}", ok ? "true" : "false", status);
+        const char *error = app_wifi_last_persistence_failed() ? "wifi_settings_save_failed" : "wifi_operation_failed";
+        const int written = snprintf(out, out_len, "{\"ok\":%s,\"status\":%s%s%s%s}", ok ? "true" : "false", status,
+                                     ok ? "" : ",\"error\":\"", ok ? "" : error, ok ? "" : "\"");
         return written > 0 && (size_t)written < out_len;
     }
     if (method == RULE_WEB_METHOD_POST && strcmp(path, "/api/wifi/mode") == 0) {
@@ -1282,11 +1299,13 @@ static bool rule_web_handle_request_unlocked(rule_web_t *web, rule_web_method_t 
         if (!app_wifi_status_json(status, sizeof(status))) {
             (void)snprintf(status, sizeof(status), "{\"enabled\":false}");
         }
-        const int written = snprintf(out, out_len, "{\"ok\":%s,\"status\":%s}", ok ? "true" : "false", status);
+        const char *error = app_wifi_last_persistence_failed() ? "wifi_settings_save_failed" : "wifi_operation_failed";
+        const int written = snprintf(out, out_len, "{\"ok\":%s,\"status\":%s%s%s%s}", ok ? "true" : "false", status,
+                                     ok ? "" : ",\"error\":\"", ok ? "" : error, ok ? "" : "\"");
         return written > 0 && (size_t)written < out_len;
     }
     if (method == RULE_WEB_METHOD_GET && strcmp(path, "/api/config") == 0) {
-        return write_config_json(&web->runtime->engine.config, out, out_len);
+        return write_config_json(&web->runtime->engine.config, web->runtime->config_revision, out, out_len);
     }
     if (method == RULE_WEB_METHOD_GET && strcmp(path, "/api/config?view=list") == 0) {
         return write_rule_list_json(&web->runtime->engine.config, out, out_len);
@@ -1298,8 +1317,15 @@ static bool rule_web_handle_request_unlocked(rule_web_t *web, rule_web_method_t 
             return written > 0 && (size_t)written < out_len;
         }
         *config = web->runtime->engine.config;
-        if (!make_json_config(config, body, &web->runtime->engine.config)) {
-            const int written = snprintf(out, out_len, "{\"error\":\"config rejected\"}");
+        cJSON *root = json_parse_object(body);
+        uint32_t revision = 0;
+        const bool has_revision = root != NULL && json_read_u32(root, "revision", &revision) && revision != 0;
+        const bool current_revision = has_revision && revision == web->runtime->config_revision;
+        const bool valid = current_revision && make_json_config(config, root, &web->runtime->engine.config);
+        cJSON_Delete(root);
+        if (!valid) {
+            const char *error = has_revision && !current_revision ? "configuration changed" : "config rejected";
+            const int written = snprintf(out, out_len, "{\"error\":\"%s\"}", error);
             free(config);
             return written > 0 && (size_t)written < out_len;
         }

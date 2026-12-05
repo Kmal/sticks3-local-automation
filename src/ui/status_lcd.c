@@ -35,6 +35,16 @@ static uint16_t *s_framebuffer;
 static display_text_context_t s_display_text;
 static status_lcd_render_cb_t s_render_cb;
 static void *s_render_ctx;
+static status_lcd_render_cb_t s_displayed_cb;
+static TaskHandle_t s_lcd_task;
+
+static bool status_lcd_color_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *event, void *ctx)
+{
+    (void)io; (void)event; (void)ctx;
+    BaseType_t wake = pdFALSE;
+    vTaskNotifyGiveFromISR(s_lcd_task, &wake);
+    return wake == pdTRUE;
+}
 
 bool status_lcd_is_ready(void)
 {
@@ -114,12 +124,16 @@ static void status_lcd_render_frame(void)
     esp_err_t err = esp_lcd_panel_draw_bitmap(s_panel, 0, 0, BOARD_LCD_H_RES, BOARD_LCD_V_RES, s_framebuffer);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "LCD draw failed: %s", esp_err_to_name(err));
+        return;
     }
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    if (s_displayed_cb != NULL) s_displayed_cb(s_render_ctx);
 }
 
 static void status_lcd_task(void *arg)
 {
     (void)arg;
+    s_lcd_task = xTaskGetCurrentTaskHandle();
 
     while (true) {
         status_lcd_render_frame();
@@ -127,9 +141,10 @@ static void status_lcd_task(void *arg)
     }
 }
 
-esp_err_t status_lcd_init(status_lcd_render_cb_t render_cb, void *ctx)
+esp_err_t status_lcd_init(status_lcd_render_cb_t render_cb, status_lcd_render_cb_t displayed_cb, void *ctx)
 {
     s_render_cb = render_cb;
+    s_displayed_cb = displayed_cb;
     s_render_ctx = ctx;
     ESP_LOGI(TAG, "LCD init start: ST7789P3 %dx%d host=%d pixel_clock=%d Hz",
              BOARD_LCD_H_RES, BOARD_LCD_V_RES, BOARD_LCD_HOST, BOARD_LCD_PIXEL_CLOCK_HZ);
@@ -188,7 +203,8 @@ esp_err_t status_lcd_init(status_lcd_render_cb_t render_cb, void *ctx)
         .lcd_cmd_bits = BOARD_LCD_CMD_BITS,
         .lcd_param_bits = BOARD_LCD_PARAM_BITS,
         .spi_mode = 0,
-        .trans_queue_depth = 10,
+        .trans_queue_depth = 1,
+        .on_color_trans_done = status_lcd_color_done,
     };
     err = esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)BOARD_LCD_HOST, &io_config, &s_panel_io);
     if (err != ESP_OK) {
@@ -310,9 +326,9 @@ display_text_result_t status_lcd_text_put_box(display_text_region_id_t region_id
     (void)region_id; (void)x; (void)y; (void)w; (void)h; (void)text; (void)color; (void)fit; (void)align; (void)priority;
     return (display_text_result_t){0};
 }
-esp_err_t status_lcd_init(status_lcd_render_cb_t render_cb, void *ctx)
+esp_err_t status_lcd_init(status_lcd_render_cb_t render_cb, status_lcd_render_cb_t displayed_cb, void *ctx)
 {
-    (void)render_cb; (void)ctx;
+    (void)render_cb; (void)displayed_cb; (void)ctx;
     return ESP_ERR_NOT_SUPPORTED;
 }
 #endif

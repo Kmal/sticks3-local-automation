@@ -9,11 +9,13 @@
 #include "trigger_sources.h"
 
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 
 typedef struct {
     rule_engine_t engine;
+    uint32_t config_revision;
     trigger_adapter_t trigger_adapter;
     action_dispatcher_t dispatcher;
     trigger_gpio_t gpio_triggers[RULE_MAX_RULES];
@@ -21,6 +23,7 @@ typedef struct {
     size_t last_event_count;
     size_t enqueue_errors;
     hardware_fact_service_t hardware_facts;
+    atomic_bool hardware_busy;
 } rule_runtime_t;
 
 bool rule_runtime_init(rule_runtime_t *runtime, const automation_config_t *config);
@@ -40,5 +43,13 @@ size_t rule_runtime_process_metrics(rule_runtime_t *runtime, const audio_level_m
 size_t rule_runtime_process_button_event(rule_runtime_t *runtime, button_state_event_t event, uint32_t uptime_ms);
 size_t rule_runtime_poll_gpio(rule_runtime_t *runtime, uint32_t uptime_ms);
 size_t rule_runtime_poll_hardware(rule_runtime_t *runtime, uint32_t uptime_ms);
+#define RULE_HARDWARE_FACTS_MAX 10u
+typedef struct {
+    trigger_fact_t facts[RULE_HARDWARE_FACTS_MAX];
+    size_t count;
+} rule_hardware_samples_t;
+/* Collect without holding the rule mutex. Publish under the rule mutex only
+ * if the configuration revision still matches the pre-collection revision. */
+void rule_runtime_collect_hardware(rule_runtime_t *runtime, uint32_t uptime_ms, rule_hardware_samples_t *samples);
 size_t rule_runtime_process_actions(rule_runtime_t *runtime);
 action_result_t rule_runtime_get_last_action_result(const rule_runtime_t *runtime);

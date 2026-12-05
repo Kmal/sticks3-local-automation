@@ -558,8 +558,36 @@ static void test_failed_commit_preserves_engine_and_gpio_ownership(void)
     ASSERT_EQ(previous.config.rules[0].when.gpio.pin, runtime.gpio_triggers[0].config.pin);
 }
 
+static void test_sensor_poll_does_not_block_rule_input_or_reconfiguration(void)
+{
+    automation_config_t config;
+    automation_config_set_defaults(&config);
+    config.rules[1].enabled = true;
+    rule_runtime_t runtime;
+    ASSERT_TRUE(rule_runtime_init(&runtime, &config));
+
+    atomic_store(&runtime.hardware_busy, true);
+    rule_hardware_samples_t samples = {.count = 1};
+    rule_runtime_collect_hardware(&runtime, 100, &samples);
+    ASSERT_EQ(0, samples.count);
+    ASSERT_EQ(1, rule_runtime_process_button_event(&runtime, BUTTON_STATE_EVENT_KEY1_SHORT, 100));
+    ASSERT_EQ(1, runtime.engine.state[1].fire_count);
+
+    const uint32_t revision = runtime.config_revision;
+    config.rules[0].enabled = true;
+    config.rules[0].when.source = RULE_SOURCE_BATTERY_PERCENT;
+    config.rules[0].when.threshold = rule_value_i32(50);
+    ASSERT_TRUE(!rule_runtime_replace_config(&runtime, &config));
+    ASSERT_EQ(revision, runtime.config_revision);
+    ASSERT_TRUE(!runtime.engine.config.rules[0].enabled);
+
+    atomic_store(&runtime.hardware_busy, false);
+    ASSERT_TRUE(rule_runtime_replace_config(&runtime, &config));
+}
+
 int main(void)
 {
+    test_sensor_poll_does_not_block_rule_input_or_reconfiguration();
     test_failed_commit_preserves_engine_and_gpio_ownership();
     test_repeated_button_events_respect_cooldown();
     test_all_matching_rules_deliver_all_actions_in_order();

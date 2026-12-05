@@ -58,6 +58,15 @@ int main(void)
     ASSERT_TRUE(!s_rule_runtime.engine.config.rules[0].enabled);
     ASSERT_TRUE(strcmp(s_rule_runtime.engine.config.rules[0].name, "browser rename") == 0);
     ASSERT_TRUE(memcmp(&config.rules[1], &s_rule_runtime.engine.config.rules[1], sizeof(config.rules[1])) == 0);
+    automation_config_t reordered = s_rule_runtime.engine.config;
+    automation_rule_t first = reordered.rules[0];
+    reordered.rules[0] = reordered.rules[1];
+    reordered.rules[1] = first;
+    ASSERT_TRUE(rule_runtime_replace_config(&s_rule_runtime, &reordered));
+    ui.automations[0].enabled = true;
+    ASSERT_TRUE(ui_runtime_save_automation(&ui, 0, UI_AUTOMATION_EDIT_ENABLED));
+    ASSERT_TRUE(s_rule_runtime.engine.config.rules[1].enabled);
+    ASSERT_TRUE(memcmp(&reordered.rules[0], &s_rule_runtime.engine.config.rules[0], sizeof(first)) == 0);
     const rule_engine_t before = s_rule_runtime.engine;
     config = s_rule_config;
     /* Inject persistence failure: no engine, mirror or stored changes. */

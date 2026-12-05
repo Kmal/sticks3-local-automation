@@ -185,19 +185,20 @@ status_ui_state_t status_ui_get_state(void)
     return state;
 }
 
-void status_ui_set_service_enabled(bool enabled)
+bool status_ui_set_service_enabled(bool enabled)
 {
-    bool changed;
+    if (status_ui_get_service_enabled() == enabled) return true;
+    if (enabled && !status_lcd_is_ready()) return false;
+    if (s_handlers.service_enabled_changed == NULL ||
+        !s_handlers.service_enabled_changed(enabled, s_handlers.ctx)) return false;
+
     portENTER_CRITICAL(&s_state_mux);
-    changed = s_service_enabled != enabled;
     s_service_enabled = enabled;
     if (!enabled) { s_ui.web_auth_request_id = 0; s_web_auth_displayed_id = 0; }
     s_ui.dirty = true;
     portEXIT_CRITICAL(&s_state_mux);
     ESP_LOGI(TAG, "web UI service: %s", bool_label(enabled));
-    if (changed && s_handlers.service_enabled_changed != NULL) {
-        s_handlers.service_enabled_changed(enabled, s_handlers.ctx);
-    }
+    return true;
 }
 
 bool status_ui_get_service_enabled(void)
@@ -323,8 +324,10 @@ static bool status_ui_wifi_connect_with_password(ui_runtime_t *ui, ui_wifi_flow_
             snprintf(wifi->web_url, sizeof(wifi->web_url), "%s", status.web_url);
         }
     }
-    snprintf(wifi->last_error, sizeof(wifi->last_error), "%s", ok ? "Connected and saved" : "Wi-Fi connect failed");
-    ui_runtime_set_toast(ui, ok ? UI_TOAST_SUCCESS : UI_TOAST_ERROR, ok ? "Wi-Fi saved" : "Wi-Fi connect failed", 2500u);
+    const char *message = ok ? (persist ? "Connected and saved" : "Connected") :
+                          app_wifi_last_persistence_failed() ? "Connected; save failed" : "Wi-Fi connect failed";
+    snprintf(wifi->last_error, sizeof(wifi->last_error), "%s", message);
+    ui_runtime_set_toast(ui, ok ? UI_TOAST_SUCCESS : UI_TOAST_ERROR, message, 2500u);
     return ok;
 }
 
@@ -343,7 +346,10 @@ static bool status_ui_wifi_try_saved_password(ui_runtime_t *ui, ui_wifi_flow_sta
     snprintf(wifi->password, sizeof(wifi->password), "%s", config.sta_password);
     wifi->has_password = true;
     if (status_ui_wifi_connect_with_password(ui, wifi, config.sta_password, false)) {
-        if (flow == UI_FLOW_CONFIG_WIFI) status_ui_set_service_enabled(true);
+        if (flow == UI_FLOW_CONFIG_WIFI && !status_ui_set_service_enabled(true)) {
+            ui_runtime_set_toast(ui, UI_TOAST_ERROR, "Web UI start failed", 3000u);
+            return false;
+        }
         (void)ui_nav_enter(&ui->nav, status_ui_wifi_done_screen(flow, manual));
         return true;
     }
@@ -378,7 +384,8 @@ static bool status_ui_ap_refresh_url(ui_runtime_t *ui)
     if (ui == NULL) return false;
     app_wifi_status_t status;
     if (!app_wifi_get_status(&status)) return false;
-    snprintf(ui->ap.url, sizeof(ui->ap.url), "%s", status.web_url);
+    ui->ap.url[0] = '\0';
+    if (status.ap_started) snprintf(ui->ap.url, sizeof(ui->ap.url), "http://%s/", status.ap_ip);
     ui->ap.started = status.ap_started;
     return true;
 }
@@ -394,7 +401,7 @@ static bool status_ui_ap_start(ui_runtime_t *ui)
     if (!status_ui_ap_save_config(ui)) return false;
     bool ok = app_wifi_start_ap_configured(ui->ap.ap_name, ui->ap.ap_password, ui->ap.channel, true);
     (void)status_ui_ap_refresh_url(ui);
-    if (ok) status_ui_set_service_enabled(true);
+    if (ok) ok = status_ui_set_service_enabled(true);
     ui_runtime_set_toast(ui, ok ? UI_TOAST_SUCCESS : UI_TOAST_ERROR, ok ? "AP Mode started" : "AP start failed", 2500u);
     return ok;
 }
@@ -419,7 +426,10 @@ static bool status_ui_action_web_ui_wifi_mode(ui_runtime_t *ui, const ui_menu_it
         wifi->has_selected_ssid = wifi->ssid[0] != '\0';
         snprintf(wifi->last_error, sizeof(wifi->last_error), "Web UI enabled");
     }
-    status_ui_set_service_enabled(true);
+    if (!status_ui_set_service_enabled(true)) {
+        ui_runtime_set_toast(ui, UI_TOAST_ERROR, "Web UI start failed", 3000u);
+        return false;
+    }
     ui_runtime_set_toast(ui, UI_TOAST_SUCCESS, "Web UI enabled", 2500u);
     (void)ui_nav_enter(&ui->nav, UI_SCREEN_CONFIG_WIFI_CONNECT_SAVE);
     return true;
@@ -808,7 +818,7 @@ static void status_ui_handle_key1_long(void)
         portEXIT_CRITICAL(&s_state_mux);
         return;
     }
-    if (!s_ui.menu_active) {
+    if (!s_ui.menu_active && status_lcd_is_ready()) {
         s_ui.menu_active = true;
         ui_nav_init(&s_ui.nav);
         s_ui.dirty = true;
@@ -997,7 +1007,7 @@ static bool status_ui_menu_consume_input(status_ui_input_t input,
         break;
     case STATUS_UI_INPUT_BACK:
         if (s_ui.nav.current == UI_SCREEN_MAIN) {
-            s_ui.menu_active = true;
+            s_ui.menu_active = false;
         } else if (status_ui_is_web_ui_exit_screen(s_ui.nav.current)) {
             effects->disable_web_ui_service = true;
             ui_nav_init(&s_ui.nav);
@@ -1256,7 +1266,10 @@ static void status_ui_complete_menu_keyboard_edit(const ui_menu_item_t *item,
         snprintf(wifi->password, sizeof(wifi->password), "%s", text != NULL ? text : "");
         wifi->has_password = true;
         if (status_ui_wifi_connect_and_save(&s_ui, wifi)) {
-            if (item->flow == UI_FLOW_CONFIG_WIFI) status_ui_set_service_enabled(true);
+            if (item->flow == UI_FLOW_CONFIG_WIFI && !status_ui_set_service_enabled(true)) {
+                ui_runtime_set_toast(&s_ui, UI_TOAST_ERROR, "Web UI start failed", 3000u);
+                break;
+            }
             (void)ui_nav_enter(&s_ui.nav, item->target);
         } else {
             wifi->password[0] = '\0';
@@ -1430,22 +1443,28 @@ static void status_ui_render_menu_lcd(ui_runtime_t *ui)
     if (ui->web_auth_request_id == 0) ui_render_toast(&ui->toast);
 }
 
+/* These two functions run only on the LCD task. */
+static uint32_t s_rendered_request_id;
+
 static void status_ui_render_lcd(void *ctx)
 {
     (void)ctx;
     status_ui_render_menu_lcd(&s_ui);
     portENTER_CRITICAL(&s_state_mux);
-    uint32_t request_id = s_ui.web_auth_request_id;
+    const uint32_t request_id = s_ui.web_auth_request_id;
     portEXIT_CRITICAL(&s_state_mux);
+    s_rendered_request_id = request_id;
     if (request_id != 0) ui_render_web_auth_popup(request_id);
+    else if (keyboard_is_active()) status_ui_render_keyboard_lcd();
+}
+
+static void status_ui_lcd_displayed(void *ctx)
+{
+    (void)ctx;
     portENTER_CRITICAL(&s_state_mux);
-    /* Only an actually rendered request can receive a physical approval. */
-    s_web_auth_displayed_id = s_service_enabled && s_ui.web_auth_request_id == request_id ? request_id : 0;
+    s_web_auth_displayed_id = s_service_enabled && s_ui.web_auth_request_id == s_rendered_request_id ?
+                              s_rendered_request_id : 0;
     portEXIT_CRITICAL(&s_state_mux);
-    if (request_id != 0) return;
-    if (keyboard_is_active()) {
-        status_ui_render_keyboard_lcd();
-    }
 }
 
 #else
@@ -1526,9 +1545,12 @@ esp_err_t status_ui_init(const status_ui_button_handlers_t *handlers)
     }
 
 #if CONFIG_APP_STATUS_UI_LCD
-    err = status_lcd_init(status_ui_render_lcd, NULL);
+    err = status_lcd_init(status_ui_render_lcd, status_ui_lcd_displayed, NULL);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "LCD debug UI disabled: %s", esp_err_to_name(err));
+        portENTER_CRITICAL(&s_state_mux);
+        s_ui.menu_active = false;
+        portEXIT_CRITICAL(&s_state_mux);
     }
 #endif
 

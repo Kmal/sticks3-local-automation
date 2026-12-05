@@ -25,32 +25,55 @@ effects_start = source.rfind('typedef struct {', 0, effects_end)
 effects = source[effects_start:effects_end]
 apply = function('static void status_ui_apply_input_effects(const status_ui_input_effects_t *effects)\n{')
 handle = function('void status_ui_handle_input(status_ui_input_t input)\n{')
+menu = function('static bool status_ui_menu_consume_input(status_ui_input_t input,\n                                         status_ui_input_effects_t *effects)\n{')
+idle = function('static bool status_ui_idle_consume_input_to_effects(status_ui_input_t input,\n                                                    status_ui_input_effects_t *effects)\n{')
+toggle_service = function('bool status_ui_set_service_enabled(bool enabled)\n{')
 prefix = r'''
 #include <assert.h>
 #include <stdio.h>
 #include "status_ui_input_map.h"
+#include "ui_model.h"
 #define CONFIG_APP_STATUS_UI_LCD 1
 #define portENTER_CRITICAL(mux) ((void)0)
 #define portEXIT_CRITICAL(mux) ((void)0)
-static struct { uint32_t web_auth_request_id; } s_ui;
+static ui_runtime_t s_ui;
 static status_ui_button_handlers_t s_handlers;
 static uint32_t s_web_auth_displayed_id;
-static unsigned decisions, focused, menu_actions, scans, syncs;
+static unsigned decisions, focused, menu_actions, scans, syncs, fired, service_attempts;
+static bool s_service_enabled, fail_start;
 static uint32_t decided_id;
 static bool approved;
 static void decide(uint32_t id, bool approve, void *ctx) { assert(ctx == &s_ui); decisions++; decided_id=id; approved=approve; }
 static void status_ui_sync_web_auth(void) { syncs++; }
-void status_ui_set_service_enabled(bool enabled) { assert(!enabled); menu_actions++; }
+static bool status_lcd_is_ready(void) { return true; }
+#define ESP_LOGI(...) ((void)0)
+bool status_ui_get_service_enabled(void) { return s_service_enabled; }
+static bool service_changed(bool enabled, void *ctx) { service_attempts++; return !enabled || !fail_start; }
+static void fire(void *ctx) { assert(ctx == &s_ui); fired++; }
+static bool status_ui_is_web_ui_exit_screen(ui_screen_id_t screen) { return screen == UI_SCREEN_CONFIG_AP_SHOW_URL; }
 static bool status_ui_select_current_scan(void *ui, ui_flow_id_t flow) { scans++; return true; }
 static void status_ui_activate_selected_item(void) { menu_actions++; }
 '''
 spies = r'''
-static void status_ui_dispatch_focused_input(status_ui_input_t input, status_ui_input_effects_t *effects) { focused++; }
-static bool status_ui_idle_consume_input_to_effects(status_ui_input_t input, status_ui_input_effects_t *effects) { assert(0); return false; }
+static void status_ui_dispatch_focused_input(status_ui_input_t input, status_ui_input_effects_t *effects)
+{
+    focused++;
+    if (!status_ui_menu_consume_input(input, effects))
+        (void)status_ui_idle_consume_input_to_effects(input, effects);
+}
 '''
 suffix = r'''
 int main(void) {
     s_handlers.web_auth_decide=decide; s_handlers.ctx=&s_ui;
+    s_handlers.key1_pressed=fire; s_handlers.key2_pressed=fire;
+    s_handlers.service_enabled_changed=service_changed;
+    fail_start=true;
+    assert(!status_ui_set_service_enabled(true) && !status_ui_get_service_enabled());
+    fail_start=false;
+    assert(status_ui_set_service_enabled(true) && status_ui_get_service_enabled());
+    assert(service_attempts==2);
+    s_ui.menu_active=true;
+    ui_nav_init(&s_ui.nav);
     s_ui.web_auth_request_id=42;
     status_ui_handle_input(STATUS_UI_INPUT_SELECT);
     assert(decisions==0 && focused==0); /* Pending but not yet rendered. */
@@ -66,18 +89,24 @@ int main(void) {
     assert(decisions==4 && focused==0);
     s_ui.web_auth_request_id=0; s_web_auth_displayed_id=0;
     status_ui_handle_input(STATUS_UI_INPUT_SELECT);
-    assert(focused==1 && decisions==4);
+    assert(focused==1 && decisions==4 && fired==0);
+    status_ui_handle_input(STATUS_UI_INPUT_BACK);
+    assert(!s_ui.menu_active);
+    status_ui_handle_input(STATUS_UI_INPUT_SELECT);
+    status_ui_handle_input(STATUS_UI_INPUT_NEXT);
+    assert(fired==2);
+    assert(status_ui_set_service_enabled(false) && !status_ui_get_service_enabled());
     puts("Device approval prompt owns focus; KEY1 approves and KEY2 gestures reject");
 }
 '''
 with tempfile.TemporaryDirectory() as directory:
     test = Path(directory) / 'input.c'
     exe = Path(directory) / 'input'
-    test.write_text(prefix + effects + '\n' + spies + apply + '\n' + handle + '\n' + suffix)
+    test.write_text('\n'.join((prefix, effects, toggle_service, menu, idle, spies, apply, handle, suffix)))
     subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',
                     '-Wno-unused-parameter', '-Wno-unused-function',
-                    '-I'+str(ROOT/'src/ui'), '-I'+str(ROOT/'tests/host/fakes/esp_idf_stubs'),
-                    str(test), str(ROOT/'src/ui/status_ui_input_map.c'), '-o', str(exe)], check=True)
+                    '-I'+str(ROOT/'src/ui'), '-I'+str(ROOT/'src/app'), '-I'+str(ROOT/'src/rules'), '-I'+str(ROOT/'tests/host/fakes/esp_idf_stubs'),
+                    str(test), str(ROOT/'src/ui/status_ui_input_map.c'),str(ROOT/'src/ui/ui_nav.c'), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 
 
@@ -128,3 +157,62 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run([os.environ.get('CC','cc'),'-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-parameter',
                     '-I'+str(ROOT/'src/ui'),str(test),str(ROOT/'src/ui/display_text.c'),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
+
+# Simulate a pending DMA transfer before the draw buffer can be reused.
+lcd_source = (ROOT / 'src/ui/status_lcd.c').read_text()
+dma_test = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#define BOARD_LCD_H_RES 135
+#define BOARD_LCD_V_RES 240
+#define portMAX_DELAY UINT32_MAX
+#define portTICK_PERIOD_MS 1u
+#define pdTRUE 1
+#define ESP_OK 0
+#define ESP_LOGW(...) ((void)0)
+typedef int esp_err_t;
+static int s_panel, s_framebuffer, s_display_text;
+static void *s_render_ctx;
+static unsigned phase;
+static bool reject_draw;
+static uint32_t xTaskGetTickCount(void) { return 0; }
+static void display_text_begin_frame(int *ctx, uint32_t tick) { assert(phase == 0); phase = 1; }
+static void render(void *ctx) { assert(phase == 1); phase = 2; }
+static void display_text_end_frame(int *ctx) { assert(phase == 2); phase = 3; }
+static esp_err_t esp_lcd_panel_draw_bitmap(int panel, int x, int y, int w, int h, int fb)
+{
+    assert(phase == 3);
+    phase = 4;
+    return reject_draw ? -1 : ESP_OK;
+}
+static uint32_t ulTaskNotifyTake(int clear, uint32_t wait)
+{
+    assert(phase == 4 && wait == portMAX_DELAY);
+    phase = 5;
+    return 1;
+}
+static void displayed(void *ctx) { assert(phase == 5); phase = 6; }
+static void (*s_render_cb)(void *) = render;
+static void (*s_displayed_cb)(void *) = displayed;
+'''
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory)
+    test = path / 'dma.c'
+    exe = path / 'dma'
+    test.write_text(dma_test + function('static void status_lcd_render_frame(void)', lcd_source) + r'''
+int main(void)
+{
+    status_lcd_render_frame();
+    assert(phase == 6);
+    phase = 0;
+    reject_draw = true;
+    status_lcd_render_frame();
+    assert(phase == 4);
+    puts("LCD waits for DMA completion before marking a frame displayed");
+}
+''')
+    subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',
+                    '-Wno-unused-parameter', str(test), '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)

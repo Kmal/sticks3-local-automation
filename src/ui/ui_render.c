@@ -368,6 +368,11 @@ void ui_render_screen(const ui_runtime_t *ui, const ui_screen_def_t *screen)
 {
     ui_render_clear();
     ui_render_status_bar(&ui->status_bar);
+    if (!ui->menu_active) {
+        ui_render_title("Automations ready");
+        ui_render_bottom_hints("Hold KEY1 for menu");
+        return;
+    }
     ui_render_title(screen != NULL ? screen->title : "Main");
     if (screen == NULL) return;
     switch (screen->id) {

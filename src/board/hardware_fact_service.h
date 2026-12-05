@@ -49,5 +49,6 @@ esp_err_t hardware_fact_service_init(hardware_fact_service_t *service,
 void hardware_fact_service_deinit(hardware_fact_service_t *service);
 void hardware_fact_service_config_for_rules(hardware_fact_service_config_t *out, const automation_config_t *rules);
 
+size_t hardware_fact_service_poll_to(hardware_fact_service_t *service, trigger_adapter_t *adapter, uint32_t uptime_ms);
 size_t hardware_fact_service_poll(hardware_fact_service_t *service,
                                   uint32_t uptime_ms);

@@ -301,12 +301,14 @@ esp_err_t transport_ble_send_rule_event(const rule_event_t *event)
     if (!s_connected || !s_rule_event_notify_enabled || s_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
         return ESP_ERR_INVALID_STATE;
     }
+    const uint16_t conn = s_conn_handle;
+    if (!ble_rule_event_fits_mtu(ble_att_mtu(conn))) return ESP_ERR_INVALID_SIZE;
     ble_rule_event_packet_t packet = make_rule_event_packet(event);
     struct os_mbuf *om = ble_hs_mbuf_from_flat(&packet, sizeof(packet));
     if (om == NULL) {
         return ESP_ERR_NO_MEM;
     }
-    int rc = ble_gatts_notify_custom(s_conn_handle, s_rule_event_char_handle, om);
+    int rc = ble_gatts_notify_custom(conn, s_rule_event_char_handle, om);
     return rc == 0 ? ESP_OK : ESP_FAIL;
 }
 

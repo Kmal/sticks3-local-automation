@@ -9,7 +9,7 @@
 #define ASSERT_TRUE(value) do { if (!(value)) { fprintf(stderr, "%s:%d assertion failed: %s\n", __FILE__, __LINE__, #value); exit(1); } } while (0)
 #define ASSERT_EQ(expected, actual) do { if ((expected) != (actual)) { fprintf(stderr, "%s:%d expected %d got %d\n", __FILE__, __LINE__, (int)(expected), (int)(actual)); exit(1); } } while (0)
 
-static int32_t s_raw[256];
+static int16_t s_raw[256];
 static size_t s_raw_bytes;
 static i2s_std_config_t s_last_rx_cfg;
 static i2s_std_config_t s_last_tx_cfg;
@@ -70,7 +70,7 @@ esp_err_t i2s_channel_read(i2s_chan_handle_t handle, void *dest, size_t size, si
     return ESP_OK;
 }
 
-static void set_raw(const int32_t *raw, size_t words)
+static void set_raw(const int16_t *raw, size_t words)
 {
     memcpy(s_raw, raw, words * sizeof(raw[0]));
     s_raw_bytes = words * sizeof(raw[0]);
@@ -130,13 +130,7 @@ static void test_decode_samples(void)
 {
     ASSERT_EQ(ESP_OK, board_i2s_deinit());
     ASSERT_EQ(ESP_OK, board_i2s_init_profile(BOARD_AUDIO_PROFILE_CAPTURE_ONLY));
-    int32_t raw[] = {
-        ((int32_t)1234) << 16,
-        (int32_t)((uint32_t)0xFB2E0000u),
-        0,
-        ((int32_t)32767) << 16,
-        (int32_t)((uint32_t)0x80000000u),
-    };
+    const int16_t raw[] = {1234, -1234, 0, INT16_MAX, INT16_MIN};
     int16_t samples[8];
     size_t read = 0;
     set_raw(raw, sizeof(raw) / sizeof(raw[0]));
@@ -151,7 +145,7 @@ static void test_decode_samples(void)
 
 static void test_partial_raw_read_handling(void)
 {
-    int32_t raw[] = { ((int32_t)42) << 16, (int32_t)((uint32_t)0xFFF90000u) };
+    const int16_t raw[] = {42, -7};
     int16_t samples[1];
     size_t read = 0;
     set_raw(raw, sizeof(raw) / sizeof(raw[0]));

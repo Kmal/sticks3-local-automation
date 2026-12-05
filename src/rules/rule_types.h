@@ -178,6 +178,7 @@ const char *rule_source_name(rule_source_t source);
 const char *rule_action_name(rule_action_type_t action);
 bool rule_value_equal(rule_value_t left, rule_value_t right);
 void automation_config_set_defaults(automation_config_t *config);
+rule_value_kind_t rule_source_value_kind(rule_source_t source);
 bool automation_rule_validate(const automation_rule_t *rule, char *error, size_t error_len);
 bool automation_config_validate(const automation_config_t *config, char *error, size_t error_len);
 bool rule_source_is_gpio(rule_source_t source);

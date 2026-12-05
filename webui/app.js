@@ -31,6 +31,7 @@ async function api(u, o, token=deviceToken) {
     const t=await r.text();
     let d;
     try { d=t?JSON.parse(t):{}; } catch (e) { throw new Error('Invalid device response. Refresh to retry.'); }
+    if(r.status===409&&d.error==='configuration changed') throw new Error('Configuration changed on the device. Copy your changes before closing the editor, then reopen the rule.');
     if(!r.ok||d.error||d.ok===false) throw new Error(d.error||d.reason||r.statusText||'Operation failed');
     return d;
   } finally { busy(false); }
@@ -66,7 +67,27 @@ function body() {
   if(b.source.startsWith('gpio.')) Object.assign(b, {gpio_pin:+$('gpio_pin').value, gpio_profile:$('gpio_profile').value, gpio_debounce_ms:+$('gpio_debounce_ms').value, gpio_active_low:$('gpio_active_low').checked});
   return JSON.stringify(b);
 }
-function ruleFields() { $('http_fields').hidden=$('action').value!=='http_post'; $('gpio_fields').hidden=!$('source').value.startsWith('gpio.'); }
+function ruleFields() {
+  $('http_fields').hidden=$('action').value!=='http_post';
+  const source=$('source').value;
+  $('gpio_fields').hidden=!source.startsWith('gpio.');
+  const current=$('gpio_profile').value;
+  if((caps.gpio_profiles||[]).some(p=>p.supported&&p.source===source)) {
+    $('gpio_profile').replaceChildren();
+    caps.gpio_profiles.filter(p=>p.supported&&p.source===source).forEach(p=>opt($('gpio_profile'),p.name));
+    if([...$('gpio_profile').options].some(p=>p.value===current)) $('gpio_profile').value=current;
+  }
+}
+function changeSource() {
+  const source=$('source').value;
+  const type=(caps.source_capabilities||[]).find(c=>c.name===source)?.value_kind;
+  if(type==='bool'||type==='i32') {
+    $('threshold').value=type==='bool'?(source==='gpio.edge'&&$('gpio_profile').value==='falling_edge'?'false':'true'):
+      source.endsWith('dbfs')?'-5120':'0';
+    $('comparator').value=source.endsWith('dbfs')?'gte':'eq';
+  }
+  ruleFields();
+}
 function friendly(value) { return String(value||'—').replace(/[._]/g, ' '); }
 function renderRules() {
   const root=$('rule_list'); root.replaceChildren();
@@ -110,7 +131,8 @@ function openEditor(index) {
   $('gpio_debounce_ms').value=c.gpio_debounce_ms===undefined?20:c.gpio_debounce_ms;
   $('http_url').value=a.http_url||'';
   $('http_bearer_token').value='';
-  ruleFields(); $('rule_editor').showModal(); $('rule_name').focus();
+  if(index<0) changeSource(); else ruleFields();
+  $('rule_editor').showModal(); $('rule_name').focus();
 }
 function editedConfig() {
   const patch=JSON.parse(body());
@@ -123,11 +145,11 @@ function editedConfig() {
   if(patch.http_bearer_token) action.http_bearer_token=patch.http_bearer_token;
   delete patch.action; delete patch.http_url; delete patch.http_bearer_token;
   const r=Object.assign({}, old||{}, patch);
-  if(old&&old.source!==patch.source) delete r.source_key;
+  if(old&&old.source!==patch.source) { delete r.source_key; delete r.sustain_ms; }
   r.actions=[action, ...((old&&old.actions.slice(1))||[])];
   if(old) rules[editIndex]=r;
   else { if(rules.length>=8) throw new Error('The device supports up to 8 automations.'); let id=1; while(rules.some(r=>r.id===id)) id++; r.id=id; rules.push(r); }
-  return {schema_version:configSnapshot.schema_version, rules};
+  return {schema_version:configSnapshot.schema_version, revision:configSnapshot.revision, rules};
 }
 function renderNetworks(ns) {
   const root=$('wifi_networks'); root.replaceChildren();
@@ -194,12 +216,25 @@ $('ap_start').onclick=()=>op(async ()=>{ const d=await api('/api/wifi/ap', {meth
 $('refresh').onclick=()=>op(refresh, 'Refreshing…');
 $('load_config').onclick=$('export_config').onclick=()=>op(async ()=>{ const c=await api('/api/config'); applyConfig(c); $('config_json').value=JSON.stringify(c, null, 2); }, 'Loading configuration…');
 $('save_time').onclick=()=>op(async ()=>{ const d=await api('/api/time', {method:'POST',body:JSON.stringify({timezone:$('timezone').value})}); dump('time_status', d); timeSummary(d); return d; }, 'Saving timezone…');
-$('save_config').onclick=()=>op(async ()=>{ const c=editedConfig(); const d=await api('/api/config', {method:'POST',body:JSON.stringify(c)}); c.rules.forEach(r=>r.actions.forEach(a=>{ if(a.http_bearer_token&&a.http_bearer_token!=='empty') a.http_bearer_token='masked'; })); applyConfig(c); $('http_bearer_token').value=''; $('rule_editor').close(); applyConfig(await api('/api/config')); return d; }, 'Saving automation…');
-$('import_config').onclick=()=>{ if(window.confirm('Replace all rules with this JSON configuration?')) return op(async ()=>{ JSON.parse($('config_json').value); const d=await api('/api/config', {method:'POST',body:$('config_json').value}); const c=await api('/api/config'); applyConfig(c); $('config_json').value=JSON.stringify(c, null, 2); return d; }, 'Importing…'); };
+$('save_config').onclick=()=>op(async ()=>{
+  const candidate=editedConfig();
+  const payload=editIndex<0?candidate:{schema_version:candidate.schema_version,revision:candidate.revision,edit_rule:candidate.rules[editIndex]};
+  const result=await api('/api/config', {method:'POST',body:JSON.stringify(payload)});
+  $('http_bearer_token').value=''; $('rule_editor').close(); applyConfig(await api('/api/config'));
+  return result;
+}, 'Saving automation…');
+$('import_config').onclick=()=>{ if(window.confirm('Replace all rules with this JSON configuration?')) return op(async ()=>{
+  const imported=JSON.parse($('config_json').value);
+  const current=await api('/api/config');
+  const result=await api('/api/config', {method:'POST',body:JSON.stringify({...imported,revision:current.revision})});
+  const saved=await api('/api/config'); applyConfig(saved); $('config_json').value=JSON.stringify(saved, null, 2);
+  return result;
+}, 'Importing…'); };
 $('test_rule').onclick=()=>op(async ()=>{ const d=await api('/api/rules/test', {method:'POST'}); dump('status', d); return d; }, 'Testing saved action…');
 $('gpio_test').onclick=()=>op(async ()=>{ const d=await api('/api/gpio/test', {method:'POST',body:JSON.stringify({source:$('source').value,gpio_pin:+$('gpio_pin').value,gpio_profile:$('gpio_profile').value,gpio_debounce_ms:+$('gpio_debounce_ms').value,gpio_active_low:$('gpio_active_low').checked})}); dump('status', d); return d; }, 'Checking GPIO…');
 $('hat_probe').onclick=()=>op(async ()=>{ const d=await api('/api/hat/probe', {method:'POST',body:JSON.stringify({source:$('hat_source').value})}); dump('hat_status', d); return d; }, 'Probing HAT…');
-$('source').onchange=$('action').onchange=ruleFields;
+$('source').onchange=changeSource;
+$('action').onchange=ruleFields;
 $('new_automation').onclick=()=>op(()=>loadEditor(), 'Opening editor…');
 $('cancel_editor').onclick=()=>$('rule_editor').close();
 $('rule_editor').onclose=()=>{ editIndex=-1; $('http_bearer_token').value=''; };

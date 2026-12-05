@@ -79,6 +79,8 @@ static void copy_string(char *dst, size_t dst_size, const char *src)
 #include "freertos/task.h"
 #include "nvs.h"
 #include "time.h"
+#include <stdatomic.h>
+#include <sys/lock.h>
 
 #define APP_WIFI_NVS_NAMESPACE "app_wifi"
 #define APP_WIFI_NVS_SSID "ssid"
@@ -88,6 +90,7 @@ static void copy_string(char *dst, size_t dst_size, const char *src)
 #define APP_WIFI_NVS_AP_CHANNEL "ap_channel"
 #define APP_WIFI_NVS_AP_MAX_CONNECTIONS "ap_max_conn"
 #define APP_WIFI_NVS_MODE "preferred_mode"
+#define APP_WIFI_NVS_CONFIG_V1 "config_v1"
 
 static const char *TAG = "APP_WIFI";
 
@@ -95,16 +98,18 @@ static esp_netif_t *s_sta_netif;
 static esp_netif_t *s_ap_netif;
 static bool s_wifi_initialized;
 static bool s_wifi_started;
-static bool s_ap_started;
-static bool s_sta_connected;
-static char s_sta_ip[APP_WIFI_IP_LEN] = "0.0.0.0";
-static char s_ap_ip[APP_WIFI_IP_LEN] = "0.0.0.0";
+static atomic_bool s_ap_started;
+static atomic_bool s_sta_connected;
+static _Atomic uint32_t s_sta_ip;
+static _Atomic uint32_t s_ap_ip;
+static _lock_t s_wifi_command_lock;
+static atomic_bool s_persistence_failed;
 static app_wifi_config_t s_config;
 static bool s_config_loaded;
 static EventGroupHandle_t s_wifi_events;
 static bool s_ntp_initialized;
-static bool s_ntp_sync_task_running;
-static bool s_last_connect_failed_due_to_password;
+static atomic_bool s_ntp_sync_task_running;
+static atomic_bool s_last_connect_failed_due_to_password;
 
 #define APP_WIFI_EVENT_STA_CONNECTED BIT0
 #define APP_WIFI_EVENT_STA_DISCONNECTED BIT1
@@ -112,19 +117,8 @@ static bool s_last_connect_failed_due_to_password;
 
 static bool disconnect_reason_indicates_password(uint8_t reason)
 {
-#ifdef WIFI_REASON_AUTH_FAIL
-    if (reason == WIFI_REASON_AUTH_FAIL) return true;
-#endif
-#ifdef WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT
-    if (reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT) return true;
-#endif
-#ifdef WIFI_REASON_HANDSHAKE_TIMEOUT
-    if (reason == WIFI_REASON_HANDSHAKE_TIMEOUT) return true;
-#endif
-#ifdef WIFI_REASON_MIC_FAILURE
-    if (reason == WIFI_REASON_MIC_FAILURE) return true;
-#endif
-    return false;
+    return reason == WIFI_REASON_AUTH_FAIL || reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
+           reason == WIFI_REASON_HANDSHAKE_TIMEOUT || reason == WIFI_REASON_MIC_FAILURE;
 }
 
 static bool system_time_is_synced(void)
@@ -236,13 +230,7 @@ static bool persist_config(const app_wifi_config_t *config)
         ESP_LOGE(TAG, "open Wi-Fi NVS failed: %s", esp_err_to_name(err));
         return false;
     }
-    err = nvs_set_str(handle, APP_WIFI_NVS_SSID, config->sta_ssid);
-    if (err == ESP_OK) err = nvs_set_str(handle, APP_WIFI_NVS_PASSWORD, config->sta_password);
-    if (err == ESP_OK) err = nvs_set_str(handle, APP_WIFI_NVS_AP_SSID, config->ap_ssid);
-    if (err == ESP_OK) err = nvs_set_str(handle, APP_WIFI_NVS_AP_PASSWORD, config->ap_password);
-    if (err == ESP_OK) err = nvs_set_u8(handle, APP_WIFI_NVS_AP_CHANNEL, config->ap_channel);
-    if (err == ESP_OK) err = nvs_set_u8(handle, APP_WIFI_NVS_AP_MAX_CONNECTIONS, config->ap_max_connections);
-    if (err == ESP_OK) err = nvs_set_u8(handle, APP_WIFI_NVS_MODE, (uint8_t)config->preferred_mode);
+    err = nvs_set_blob(handle, APP_WIFI_NVS_CONFIG_V1, config, sizeof(*config));
     if (err == ESP_OK) err = nvs_commit(handle);
     nvs_close(handle);
     if (err != ESP_OK) {
@@ -265,6 +253,23 @@ static void load_config_once(void)
         s_config_loaded = true;
         return;
     }
+    app_wifi_config_t saved = {0};
+    size_t stored_size = sizeof(saved);
+    if (nvs_get_blob(handle, APP_WIFI_NVS_CONFIG_V1, &saved, &stored_size) == ESP_OK &&
+        stored_size == sizeof(saved) &&
+        memchr(saved.sta_ssid, '\0', sizeof(saved.sta_ssid)) != NULL &&
+        memchr(saved.sta_password, '\0', sizeof(saved.sta_password)) != NULL &&
+        memchr(saved.ap_ssid, '\0', sizeof(saved.ap_ssid)) != NULL &&
+        memchr(saved.ap_password, '\0', sizeof(saved.ap_password)) != NULL &&
+        validate_ssid(saved.ap_ssid) && validate_password(saved.ap_password) &&
+        validate_channel(saved.ap_channel) && saved.ap_max_connections > 0 && saved.ap_max_connections <= 10u &&
+        (unsigned)saved.preferred_mode <= APP_WIFI_MODE_APSTA) {
+        s_config = saved;
+        s_config_loaded = true;
+        nvs_close(handle);
+        return;
+    }
+    /* Older firmware stored each Wi-Fi setting under its own key. */
     size_t required = sizeof(s_config.sta_ssid);
     (void)nvs_get_str(handle, APP_WIFI_NVS_SSID, s_config.sta_ssid, &required);
     required = sizeof(s_config.sta_password);
@@ -317,7 +322,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             const wifi_event_sta_disconnected_t *event = (const wifi_event_sta_disconnected_t *)data;
             uint8_t reason = event != NULL ? event->reason : 0u;
             s_sta_connected = false;
-            copy_string(s_sta_ip, sizeof(s_sta_ip), "0.0.0.0");
+            s_sta_ip = 0;
             s_last_connect_failed_due_to_password = disconnect_reason_indicates_password(reason);
             action_http_set_network_ready(false);
             if (s_wifi_events != NULL) {
@@ -328,22 +333,22 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             s_ap_started = true;
             esp_netif_ip_info_t ip_info;
             if (s_ap_netif != NULL && esp_netif_get_ip_info(s_ap_netif, &ip_info) == ESP_OK) {
-                copy_ip(s_ap_ip, ip_info.ip);
+                s_ap_ip = ip_info.ip.addr;
             }
-            ESP_LOGI(TAG, "setup AP started: ssid=%s ip=%s", s_config.ap_ssid, s_ap_ip);
+            ESP_LOGI(TAG, "setup AP started");
         } else if (id == WIFI_EVENT_AP_STOP) {
             s_ap_started = false;
-            copy_string(s_ap_ip, sizeof(s_ap_ip), "0.0.0.0");
+            s_ap_ip = 0;
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)data;
         s_sta_connected = true;
-        copy_ip(s_sta_ip, event->ip_info.ip);
+        s_sta_ip = event->ip_info.ip.addr;
         action_http_set_network_ready(true);
         if (s_wifi_events != NULL) {
             xEventGroupSetBits(s_wifi_events, APP_WIFI_EVENT_STA_CONNECTED);
         }
-        ESP_LOGI(TAG, "station connected: ssid=%s ip=%s", s_config.sta_ssid, s_sta_ip);
+        ESP_LOGI(TAG, "station connected");
         app_wifi_start_ntp_sync();
     }
 }
@@ -405,7 +410,7 @@ static bool set_driver_mode(wifi_mode_t mode)
     return true;
 }
 
-bool app_wifi_get_config(app_wifi_config_t *out)
+static bool wifi_get_config_locked(app_wifi_config_t *out)
 {
     if (out == NULL) {
         return false;
@@ -415,7 +420,7 @@ bool app_wifi_get_config(app_wifi_config_t *out)
     return true;
 }
 
-bool app_wifi_set_config(const app_wifi_config_t *config, bool persist)
+static bool wifi_set_config_locked(const app_wifi_config_t *config, bool persist)
 {
     if (config == NULL || !validate_ssid(config->ap_ssid) || !validate_password(config->ap_password) ||
         !validate_channel(config->ap_channel) || config->preferred_mode > APP_WIFI_MODE_APSTA) {
@@ -427,12 +432,17 @@ bool app_wifi_set_config(const app_wifi_config_t *config, bool persist)
     if (strlen(config->sta_password) > 63u || config->ap_max_connections == 0u || config->ap_max_connections > 10u) {
         return false;
     }
+    if (persist && !persist_config(config)) {
+        s_persistence_failed = true;
+        return false;
+    }
     s_config = *config;
     s_config_loaded = true;
-    return !persist || persist_config(&s_config);
+    s_persistence_failed = false;
+    return true;
 }
 
-bool app_wifi_get_status(app_wifi_status_t *out)
+static bool wifi_get_status_locked(app_wifi_status_t *out)
 {
     if (out == NULL) {
         return false;
@@ -443,17 +453,17 @@ bool app_wifi_get_status(app_wifi_status_t *out)
     out->active_mode = active_mode();
     out->sta_connected = s_sta_connected;
     copy_string(out->sta_ssid, sizeof(out->sta_ssid), s_config.sta_ssid);
-    copy_string(out->sta_ip, sizeof(out->sta_ip), s_sta_ip);
+    copy_ip(out->sta_ip, (esp_ip4_addr_t){.addr = s_sta_ip});
     out->ap_started = s_ap_started;
     copy_string(out->ap_ssid, sizeof(out->ap_ssid), s_config.ap_ssid);
-    copy_string(out->ap_ip, sizeof(out->ap_ip), s_ap_ip);
+    copy_ip(out->ap_ip, (esp_ip4_addr_t){.addr = s_ap_ip});
     out->ap_channel = s_config.ap_channel;
     out->ap_max_connections = s_config.ap_max_connections;
-    (void)snprintf(out->web_url, sizeof(out->web_url), "http://%s/", s_sta_connected ? s_sta_ip : s_ap_ip);
+    (void)snprintf(out->web_url, sizeof(out->web_url), "http://%s/", s_sta_connected ? out->sta_ip : out->ap_ip);
     return true;
 }
 
-bool app_wifi_set_mode(app_wifi_mode_t mode)
+static bool wifi_set_mode_locked(app_wifi_mode_t mode)
 {
 #if !CONFIG_APP_WIFI_ENABLE
     (void)mode;
@@ -462,51 +472,42 @@ bool app_wifi_set_mode(app_wifi_mode_t mode)
     if (!app_wifi_init_once() || mode > APP_WIFI_MODE_APSTA) {
         return false;
     }
-    s_config.preferred_mode = mode;
+    bool applied = false;
     if (mode == APP_WIFI_MODE_OFF) {
-        esp_err_t err = esp_wifi_stop();
-        if (err != ESP_OK && err != ESP_ERR_WIFI_NOT_INIT && err != ESP_ERR_WIFI_NOT_STARTED) {
-            ESP_LOGE(TAG, "esp_wifi_stop failed: %s", esp_err_to_name(err));
-            return false;
-        }
-        s_wifi_started = false;
-        s_ap_started = false;
-        s_sta_connected = false;
-        action_http_set_network_ready(false);
-        return persist_config(&s_config);
-    }
-    if (mode == APP_WIFI_MODE_AP) {
-        if (s_sta_connected) {
-            (void)esp_wifi_disconnect();
+        const esp_err_t err = esp_wifi_stop();
+        applied = err == ESP_OK || err == ESP_ERR_WIFI_NOT_STARTED;
+        if (applied) {
+            s_wifi_started = false;
+            s_ap_started = false;
             s_sta_connected = false;
+            s_ap_ip = s_sta_ip = 0;
             action_http_set_network_ready(false);
         }
-        return app_wifi_start_ap_configured(s_config.ap_ssid, s_config.ap_password, s_config.ap_channel, true);
-    }
-    if (mode == APP_WIFI_MODE_APSTA) {
-        if (!s_sta_connected && s_config.sta_ssid[0] != '\0') {
-            (void)app_wifi_connect(s_config.sta_ssid, s_config.sta_password, false);
+    } else if (mode == APP_WIFI_MODE_AP || mode == APP_WIFI_MODE_APSTA) {
+        if (mode == APP_WIFI_MODE_AP) {
+            if (strlen(s_config.ap_password) < 8u) return false;
+            (void)esp_wifi_disconnect();
+            s_sta_connected = false;
+            s_sta_ip = 0;
+            action_http_set_network_ready(false);
         }
-        return app_wifi_start_ap_configured(s_config.ap_ssid, s_config.ap_password, s_config.ap_channel, true);
-    }
-    if (s_ap_started) {
+        applied = app_wifi_start_ap_configured(s_config.ap_ssid, s_config.ap_password, s_config.ap_channel, false);
+        if (applied && mode == APP_WIFI_MODE_APSTA) {
+            applied = set_driver_mode(WIFI_MODE_APSTA);
+            if (applied && s_config.sta_ssid[0] != '\0')
+                applied = app_wifi_connect(s_config.sta_ssid, s_config.sta_password, false);
+        }
+    } else {
+        if (!set_driver_mode(WIFI_MODE_STA)) return false;
         s_ap_started = false;
-        if (!set_driver_mode(WIFI_MODE_STA)) {
-            return false;
-        }
+        s_ap_ip = 0;
+        applied = s_config.sta_ssid[0] == '\0' ? ensure_wifi_started() :
+                  app_wifi_connect(s_config.sta_ssid, s_config.sta_password, false);
     }
-    if (s_config.sta_ssid[0] != '\0') {
-        bool connected = app_wifi_connect(s_config.sta_ssid, s_config.sta_password, false);
-        if (connected) {
-            s_config.preferred_mode = APP_WIFI_MODE_STA;
-            (void)persist_config(&s_config);
-        }
-        return connected;
-    }
-    if (!set_driver_mode(WIFI_MODE_STA) || !ensure_wifi_started()) {
-        return false;
-    }
-    return persist_config(&s_config);
+    if (!applied) return false;
+    app_wifi_config_t candidate = s_config;
+    candidate.preferred_mode = mode;
+    return app_wifi_set_config(&candidate, true);
 #endif
 }
 
@@ -536,7 +537,7 @@ static bool copy_wifi_password(uint8_t dst[64], const char *password)
     return true;
 }
 
-bool app_wifi_start_ap_configured(const char *ap_ssid, const char *ap_password, uint8_t channel, bool persist)
+static bool wifi_start_ap_configured_locked(const char *ap_ssid, const char *ap_password, uint8_t channel, bool persist)
 {
 #if !CONFIG_APP_WIFI_ENABLE
     (void)ap_ssid; (void)ap_password; (void)channel; (void)persist;
@@ -549,26 +550,22 @@ bool app_wifi_start_ap_configured(const char *ap_ssid, const char *ap_password, 
     if (!app_wifi_init_once()) {
         return false;
     }
-    copy_string(s_config.ap_ssid, sizeof(s_config.ap_ssid), ap_ssid);
-    copy_string(s_config.ap_password, sizeof(s_config.ap_password), ap_password);
-    s_config.ap_channel = channel;
-    s_config.preferred_mode = s_sta_connected ? APP_WIFI_MODE_APSTA : APP_WIFI_MODE_AP;
-    if (persist && !persist_config(&s_config)) {
-        ESP_LOGW(TAG, "failed to persist AP configuration");
-    }
-    if (!set_driver_mode(s_sta_connected ? WIFI_MODE_APSTA : WIFI_MODE_AP)) {
-        return false;
-    }
+    app_wifi_config_t candidate = s_config;
+    copy_string(candidate.ap_ssid, sizeof(candidate.ap_ssid), ap_ssid);
+    copy_string(candidate.ap_password, sizeof(candidate.ap_password), ap_password);
+    candidate.ap_channel = channel;
+    candidate.preferred_mode = s_sta_connected ? APP_WIFI_MODE_APSTA : APP_WIFI_MODE_AP;
+    if (!set_driver_mode(s_sta_connected ? WIFI_MODE_APSTA : WIFI_MODE_AP)) return false;
     wifi_config_t ap_config;
     memset(&ap_config, 0, sizeof(ap_config));
-    if (!copy_wifi_ssid(ap_config.ap.ssid, s_config.ap_ssid, &ap_config.ap.ssid_len) ||
-        !copy_wifi_password(ap_config.ap.password, s_config.ap_password)) {
+    if (!copy_wifi_ssid(ap_config.ap.ssid, candidate.ap_ssid, &ap_config.ap.ssid_len) ||
+        !copy_wifi_password(ap_config.ap.password, candidate.ap_password)) {
         ESP_LOGE(TAG, "validated AP configuration did not fit ESP Wi-Fi fields");
         return false;
     }
-    ap_config.ap.channel = s_config.ap_channel;
-    ap_config.ap.max_connection = s_config.ap_max_connections;
-    ap_config.ap.authmode = strlen(s_config.ap_password) >= 8u ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    ap_config.ap.channel = candidate.ap_channel;
+    ap_config.ap.max_connection = candidate.ap_max_connections;
+    ap_config.ap.authmode = strlen(candidate.ap_password) >= 8u ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     if (ap_config.ap.authmode == WIFI_AUTH_OPEN) {
         ap_config.ap.password[0] = '\0';
     }
@@ -582,16 +579,15 @@ bool app_wifi_start_ap_configured(const char *ap_ssid, const char *ap_password, 
     }
     esp_netif_ip_info_t ip_info;
     if (s_ap_netif != NULL && esp_netif_get_ip_info(s_ap_netif, &ip_info) == ESP_OK) {
-        copy_ip(s_ap_ip, ip_info.ip);
+        s_ap_ip = ip_info.ip.addr;
     }
     s_ap_started = true;
-    ESP_LOGI(TAG, "setup AP ready: ssid=%s security=%s url=http://%s/",
-             s_config.ap_ssid, strlen(s_config.ap_password) >= 8u ? "WPA2" : "open", s_ap_ip);
-    return true;
+    ESP_LOGI(TAG, "setup AP ready: ssid=%s", candidate.ap_ssid);
+    return !persist || app_wifi_set_config(&candidate, true);
 #endif
 }
 
-bool app_wifi_connect(const char *ssid, const char *password, bool persist)
+static bool wifi_connect_locked(const char *ssid, const char *password, bool persist)
 {
 #if !CONFIG_APP_WIFI_ENABLE
     (void)ssid; (void)password; (void)persist;
@@ -627,20 +623,19 @@ bool app_wifi_connect(const char *ssid, const char *password, bool persist)
     if (!ensure_wifi_started()) {
         return false;
     }
-    copy_string(s_config.sta_ssid, sizeof(s_config.sta_ssid), ssid);
-    copy_string(s_config.sta_password, sizeof(s_config.sta_password), password);
-    s_config.sta_persist = persist;
-    s_config.preferred_mode = s_ap_started ? APP_WIFI_MODE_APSTA : APP_WIFI_MODE_STA;
+    app_wifi_config_t candidate = s_config;
+    copy_string(candidate.sta_ssid, sizeof(candidate.sta_ssid), ssid);
+    copy_string(candidate.sta_password, sizeof(candidate.sta_password), password);
+    candidate.sta_persist = persist;
+    candidate.preferred_mode = s_ap_started ? APP_WIFI_MODE_APSTA : APP_WIFI_MODE_STA;
     s_sta_connected = false;
-    s_last_connect_failed_due_to_password = false;
+    s_sta_ip = 0;
     action_http_set_network_ready(false);
-    if (s_wifi_events != NULL) {
-        xEventGroupClearBits(s_wifi_events, APP_WIFI_EVENT_STA_CONNECTED | APP_WIFI_EVENT_STA_DISCONNECTED);
-    }
-    (void)esp_wifi_disconnect();
-    if (s_wifi_events != NULL) {
-        xEventGroupClearBits(s_wifi_events, APP_WIFI_EVENT_STA_CONNECTED | APP_WIFI_EVENT_STA_DISCONNECTED);
-    }
+    xEventGroupClearBits(s_wifi_events, APP_WIFI_EVENT_STA_CONNECTED | APP_WIFI_EVENT_STA_DISCONNECTED);
+    if (esp_wifi_disconnect() == ESP_OK)
+        (void)xEventGroupWaitBits(s_wifi_events, APP_WIFI_EVENT_STA_DISCONNECTED, pdTRUE, pdFALSE, pdMS_TO_TICKS(1000));
+    xEventGroupClearBits(s_wifi_events, APP_WIFI_EVENT_STA_CONNECTED | APP_WIFI_EVENT_STA_DISCONNECTED);
+    s_last_connect_failed_due_to_password = false;
     err = esp_wifi_connect();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "connect start failed: %s", esp_err_to_name(err));
@@ -669,15 +664,7 @@ bool app_wifi_connect(const char *ssid, const char *password, bool persist)
         }
     }
     s_last_connect_failed_due_to_password = false;
-    if (persist && !persist_config(&s_config)) {
-        ESP_LOGW(TAG, "connected but failed to persist Wi-Fi credentials");
-    }
-    if (status_ui_get_service_enabled()) {
-        ESP_LOGI(TAG, "web UI available on station network: http://%s/", s_sta_ip);
-    } else {
-        ESP_LOGI(TAG, "station network ready: ip=%s; web UI service is off", s_sta_ip);
-    }
-    return true;
+    return !persist || app_wifi_set_config(&candidate, true);
 #endif
 }
 
@@ -705,37 +692,44 @@ static bool prompt_credentials_and_connect(void)
 #endif
 }
 
-bool app_wifi_start(void)
+static bool wifi_start_locked(void)
 {
 #if !CONFIG_APP_WIFI_ENABLE
     ESP_LOGI(TAG, "Wi-Fi manager disabled");
     action_http_set_network_ready(false);
     return false;
 #else
-    if (!app_wifi_init_once()) {
+    load_config_once();
+    switch (s_config.preferred_mode) {
+    case APP_WIFI_MODE_OFF:
+        return true;
+    case APP_WIFI_MODE_AP:
+        return app_wifi_start_ap_configured(s_config.ap_ssid, s_config.ap_password, s_config.ap_channel, false);
+    case APP_WIFI_MODE_APSTA:
+        if (!app_wifi_start_ap_configured(s_config.ap_ssid, s_config.ap_password, s_config.ap_channel, false) ||
+            !set_driver_mode(WIFI_MODE_APSTA)) return false;
+        if (s_config.sta_ssid[0] != '\0')
+            (void)app_wifi_connect(s_config.sta_ssid, s_config.sta_password, false);
+        return true;
+    case APP_WIFI_MODE_STA:
+        if (s_config.sta_ssid[0] != '\0' && app_wifi_connect(s_config.sta_ssid, s_config.sta_password, false))
+            return true;
+        if (prompt_credentials_and_connect()) return true;
+        return app_wifi_start_ap_configured(s_config.ap_ssid, s_config.ap_password, s_config.ap_channel, false);
+    default:
         return false;
     }
-    if (s_config.sta_ssid[0] != '\0') {
-        ESP_LOGI(TAG, "trying saved Wi-Fi SSID %s", s_config.sta_ssid);
-        if (app_wifi_connect(s_config.sta_ssid, s_config.sta_password, false)) {
-            return true;
-        }
-    }
-    if (prompt_credentials_and_connect()) {
-        return true;
-    }
-    ESP_LOGI(TAG, "starting setup AP for Wi-Fi selection and web UI");
-    return app_wifi_start_ap_configured(s_config.ap_ssid, s_config.ap_password, s_config.ap_channel, false);
 #endif
 }
 
-bool app_wifi_forget_sta_credentials(void)
+static bool wifi_forget_sta_credentials_locked(void)
 {
     load_config_once();
-    s_config.sta_ssid[0] = '\0';
-    s_config.sta_password[0] = '\0';
-    s_config.sta_persist = false;
-    return persist_config(&s_config);
+    app_wifi_config_t candidate = s_config;
+    candidate.sta_ssid[0] = '\0';
+    candidate.sta_password[0] = '\0';
+    candidate.sta_persist = false;
+    return app_wifi_set_config(&candidate, true);
 }
 
 bool app_wifi_last_connect_failed_due_to_password(void)
@@ -743,7 +737,7 @@ bool app_wifi_last_connect_failed_due_to_password(void)
     return s_last_connect_failed_due_to_password;
 }
 
-bool app_wifi_scan(app_wifi_scan_results_t *out)
+static bool wifi_scan_locked(app_wifi_scan_results_t *out)
 {
 #if !CONFIG_APP_WIFI_ENABLE
     if (out != NULL) {
@@ -893,6 +887,89 @@ bool app_wifi_status_json(char *out, size_t out_len)
 bool app_wifi_is_sta_connected(void)
 {
     return s_sta_connected;
+}
+
+
+bool app_wifi_get_config(app_wifi_config_t *out)
+{
+    _lock_acquire_recursive(&s_wifi_command_lock);
+    const bool ok = wifi_get_config_locked(out);
+    _lock_release_recursive(&s_wifi_command_lock);
+    return ok;
+}
+
+bool app_wifi_set_config(const app_wifi_config_t *config, bool persist)
+{
+    _lock_acquire_recursive(&s_wifi_command_lock);
+    s_persistence_failed = false;
+    const bool ok = wifi_set_config_locked(config, persist);
+    _lock_release_recursive(&s_wifi_command_lock);
+    return ok;
+}
+
+bool app_wifi_get_status(app_wifi_status_t *out)
+{
+    if (_lock_try_acquire_recursive(&s_wifi_command_lock) != 0) return false;
+    const bool ok = wifi_get_status_locked(out);
+    _lock_release_recursive(&s_wifi_command_lock);
+    return ok;
+}
+
+bool app_wifi_set_mode(app_wifi_mode_t mode)
+{
+    _lock_acquire_recursive(&s_wifi_command_lock);
+    s_persistence_failed = false;
+    const bool ok = wifi_set_mode_locked(mode);
+    _lock_release_recursive(&s_wifi_command_lock);
+    return ok;
+}
+
+bool app_wifi_start_ap_configured(const char *ap_ssid, const char *ap_password, uint8_t channel, bool persist)
+{
+    _lock_acquire_recursive(&s_wifi_command_lock);
+    s_persistence_failed = false;
+    const bool ok = wifi_start_ap_configured_locked(ap_ssid, ap_password, channel, persist);
+    _lock_release_recursive(&s_wifi_command_lock);
+    return ok;
+}
+
+bool app_wifi_connect(const char *ssid, const char *password, bool persist)
+{
+    _lock_acquire_recursive(&s_wifi_command_lock);
+    s_persistence_failed = false;
+    const bool ok = wifi_connect_locked(ssid, password, persist);
+    _lock_release_recursive(&s_wifi_command_lock);
+    return ok;
+}
+
+bool app_wifi_start(void)
+{
+    _lock_acquire_recursive(&s_wifi_command_lock);
+    const bool ok = wifi_start_locked();
+    _lock_release_recursive(&s_wifi_command_lock);
+    return ok;
+}
+
+bool app_wifi_forget_sta_credentials(void)
+{
+    _lock_acquire_recursive(&s_wifi_command_lock);
+    s_persistence_failed = false;
+    const bool ok = wifi_forget_sta_credentials_locked();
+    _lock_release_recursive(&s_wifi_command_lock);
+    return ok;
+}
+
+bool app_wifi_scan(app_wifi_scan_results_t *out)
+{
+    _lock_acquire_recursive(&s_wifi_command_lock);
+    const bool ok = wifi_scan_locked(out);
+    _lock_release_recursive(&s_wifi_command_lock);
+    return ok;
+}
+
+bool app_wifi_last_persistence_failed(void)
+{
+    return s_persistence_failed;
 }
 
 #else
@@ -1070,5 +1147,7 @@ bool app_wifi_is_sta_connected(void)
 {
     return false;
 }
+
+bool app_wifi_last_persistence_failed(void) { return false; }
 
 #endif

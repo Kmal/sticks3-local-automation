@@ -66,12 +66,11 @@ static int32_t speaker_next_square_sample(speaker_square_osc_t *osc)
     return sample;
 }
 
-static size_t speaker_fill_tone_frames(int32_t *frames, size_t max_frames, speaker_square_osc_t *osc, size_t remaining_frames)
+static size_t speaker_fill_tone_frames(int16_t *frames, size_t max_frames, speaker_square_osc_t *osc, size_t remaining_frames)
 {
     const size_t count = remaining_frames < max_frames ? remaining_frames : max_frames;
     for (size_t i = 0; i < count; ++i) {
-        const int32_t sample = speaker_next_square_sample(osc);
-        frames[i] = (int32_t)((uint32_t)(uint16_t)sample << 16u);
+        frames[i] = (int16_t)speaker_next_square_sample(osc);
     }
     return count;
 }
@@ -122,7 +121,7 @@ esp_err_t action_speaker_play_tone_with_ops(const action_speaker_config_t *confi
         .step = (uint32_t)(((uint64_t)config->frequency_hz << 32u) / SPEAKER_SAMPLE_RATE_HZ),
         .amplitude = ((int32_t)SPEAKER_FULL_SCALE_Q15 * (int32_t)config->volume_percent) / 100,
     };
-    int32_t frames[SPEAKER_PCM_CHUNK_FRAMES];
+    int16_t frames[SPEAKER_PCM_CHUNK_FRAMES];
     size_t remaining = ((size_t)config->duration_ms * SPEAKER_SAMPLE_RATE_HZ) / 1000u;
     if (remaining == 0) {
         remaining = 1;
@@ -141,7 +140,7 @@ esp_err_t action_speaker_play_tone_with_ops(const action_speaker_config_t *confi
         remaining -= count;
     }
 
-    memset(frames, 0, SPEAKER_SILENCE_FRAMES * sizeof(frames[0]));
+    memset(frames, 0, sizeof(frames));
     err = speaker_write_all(ops, frames, SPEAKER_SILENCE_FRAMES * sizeof(frames[0]), config->timeout_ms);
     esp_err_t amp_err = ops->speaker_amp_set(false, ops->ctx);
     esp_err_t deinit_err = ESP_OK;
