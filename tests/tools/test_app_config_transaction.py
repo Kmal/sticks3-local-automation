@@ -26,6 +26,8 @@ tests = r'''
 int main(void)
 {
     automation_config_t config = preservation_config();
+    config.rules[1].enabled = true;
+    config.rules[1].when.source = RULE_SOURCE_WIFI_CONNECTED;
     ASSERT_TRUE(rule_runtime_init(&s_rule_runtime, &config));
     ASSERT_TRUE(rule_config_store_open(&s_rule_store));
     ASSERT_TRUE(rule_config_store_save(&s_rule_store, &config));
@@ -37,8 +39,20 @@ int main(void)
     ui_runtime_t ui;
     ui_runtime_init(&ui);
     ASSERT_TRUE(ui_runtime_load_automation(&ui, 0));
+    trigger_fact_t wifi = {
+        .source = RULE_SOURCE_WIFI_CONNECTED,
+        .value = rule_value_bool(true),
+        .uptime_ms = 100,
+    };
+    ASSERT_TRUE(rule_runtime_process_fact(&s_rule_runtime, &wifi) == 1);
+    ASSERT_TRUE(rule_runtime_process_actions(&s_rule_runtime) == 1);
+    ASSERT_TRUE(rule_runtime_get_last_action_result(&s_rule_runtime).sequence == 1);
+
     ui.automations[0].enabled = true;
     ASSERT_TRUE(ui_runtime_save_automation(&ui, 0, UI_AUTOMATION_EDIT_ENABLED));
+    wifi.uptime_ms = 110;
+    ASSERT_TRUE(rule_runtime_process_fact(&s_rule_runtime, &wifi) == 0);
+    ASSERT_TRUE(s_rule_runtime.engine.next_event_sequence == 2);
     config.rules[0].enabled = true;
     automation_config_t saved;
     ASSERT_TRUE(rule_config_store_load(&s_rule_store, &saved));
@@ -52,6 +66,9 @@ int main(void)
     ASSERT_TRUE(edit_first_rule(&web, "{\"source\":\"sound.rms_dbfs\",\"name\":\"browser rename\",\"actions\":[{\"action\":\"http_post\"}]}", response, sizeof(response)));
     ASSERT_TRUE(strstr(response, "error") == NULL);
     ASSERT_TRUE(s_rule_runtime.engine.config.rules[0].enabled);
+    wifi.uptime_ms = 120;
+    ASSERT_TRUE(rule_runtime_process_fact(&s_rule_runtime, &wifi) == 0);
+    ASSERT_TRUE(s_rule_runtime.engine.next_event_sequence == 2);
     /* A stale LCD slot changes only its chosen field in the latest config. */
     ui.automations[0].enabled = false;
     ASSERT_TRUE(ui_runtime_save_automation(&ui, 0, UI_AUTOMATION_EDIT_ENABLED));
@@ -63,6 +80,19 @@ int main(void)
     reordered.rules[0] = reordered.rules[1];
     reordered.rules[1] = first;
     ASSERT_TRUE(rule_runtime_replace_config(&s_rule_runtime, &reordered));
+    wifi.uptime_ms = 130;
+    ASSERT_TRUE(rule_runtime_process_fact(&s_rule_runtime, &wifi) == 0);
+    wifi.uptime_ms = 140;
+    wifi.value = rule_value_bool(false);
+    ASSERT_TRUE(rule_runtime_process_fact(&s_rule_runtime, &wifi) == 0);
+    wifi.uptime_ms = 150;
+    wifi.value = rule_value_bool(true);
+    ASSERT_TRUE(rule_runtime_process_fact(&s_rule_runtime, &wifi) == 0);
+    wifi.uptime_ms = 600;
+    ASSERT_TRUE(rule_runtime_process_fact(&s_rule_runtime, &wifi) == 1);
+    ASSERT_TRUE(rule_runtime_process_actions(&s_rule_runtime) == 1);
+    ASSERT_TRUE(rule_runtime_get_last_action_result(&s_rule_runtime).sequence == 2);
+    ASSERT_TRUE(s_rule_runtime.engine.state[0].fire_count == 2);
     ui.automations[0].enabled = true;
     ASSERT_TRUE(ui_runtime_save_automation(&ui, 0, UI_AUTOMATION_EDIT_ENABLED));
     ASSERT_TRUE(s_rule_runtime.engine.config.rules[1].enabled);

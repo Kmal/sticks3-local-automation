@@ -110,26 +110,56 @@ esp_err_t hardware_fact_service_init(hardware_fact_service_t *service,
     }
     hardware_fact_service_config_t cfg = config != NULL ? *config : hardware_fact_service_default_config();
     memset(service, 0, sizeof(*service));
-    service->config = cfg;
     service->adapter = adapter;
-    if ((service->config.enable_battery || service->config.enable_usb_power) &&
-        board_power_init(&service->config.power) != ESP_OK) {
+    hardware_fact_service_reconfigure(service, &cfg);
+    service->initialized = true;
+    return ESP_OK;
+}
+
+void hardware_fact_service_suspend_adc(hardware_fact_service_t *service)
+{
+    board_adc_deinit(&service->adc);
+}
+
+void hardware_fact_service_reconfigure(hardware_fact_service_t *service, const hardware_fact_service_config_t *config)
+{
+    const hardware_fact_service_config_t previous = service->config;
+    const bool had_power = previous.enable_battery || previous.enable_usb_power;
+    const bool power_needed = config->enable_battery || config->enable_usb_power;
+    const bool power_changed = previous.power.usb_present_mv_threshold != config->power.usb_present_mv_threshold ||
+        previous.power.battery_min_valid_mv != config->power.battery_min_valid_mv ||
+        previous.power.battery_max_valid_mv != config->power.battery_max_valid_mv;
+    const bool motion_changed = previous.motion.motion_delta_mg != config->motion.motion_delta_mg ||
+        previous.motion.still_hysteresis_mg != config->motion.still_hysteresis_mg ||
+        previous.motion.min_interval_ms != config->motion.min_interval_ms;
+    service->config = *config;
+    if (!had_power && !previous.enable_bmi270 && !previous.enable_adc) service->has_polled = false;
+
+    if (power_needed && (!had_power || power_changed) && board_power_init(&config->power) != ESP_OK) {
         service->config.enable_battery = false;
         service->config.enable_usb_power = false;
     }
-    if (service->config.enable_bmi270) {
-        if (bmi270_motion_state_init(&service->motion_state, &service->config.motion) != ESP_OK ||
+    if (!service->config.enable_battery || power_changed) service->last_battery_valid = false;
+    if (!service->config.enable_usb_power || power_changed) service->last_usb_valid = false;
+
+    if (config->enable_bmi270 && (!previous.enable_bmi270 || motion_changed)) {
+        service->last_motion_valid = false;
+        if (bmi270_motion_state_init(&service->motion_state, &config->motion) != ESP_OK ||
             bmi270_init(BOARD_I2C_PORT, BOARD_BMI270_ADDR) != ESP_OK) {
             ESP_LOGW(TAG, "BMI270 unavailable; disabling motion facts");
             service->config.enable_bmi270 = false;
         }
     }
-    if (service->config.enable_adc && board_adc_init_mask(&service->adc, service->config.adc_gpio_mask) != ESP_OK) {
-        ESP_LOGW(TAG, "ADC unavailable; disabling ADC facts");
-        service->config.enable_adc = false;
+    if (!config->enable_bmi270) service->last_motion_valid = false;
+
+    if (previous.enable_adc != config->enable_adc || previous.adc_gpio_mask != config->adc_gpio_mask ||
+        (config->enable_adc && !service->adc.initialized)) {
+        board_adc_deinit(&service->adc);
+        if (config->enable_adc && board_adc_init_mask(&service->adc, config->adc_gpio_mask) != ESP_OK) {
+            ESP_LOGW(TAG, "ADC unavailable; disabling ADC facts");
+            service->config.enable_adc = false;
+        }
     }
-    service->initialized = true;
-    return ESP_OK;
 }
 
 size_t hardware_fact_service_poll_to(hardware_fact_service_t *service, trigger_adapter_t *adapter, uint32_t uptime_ms)

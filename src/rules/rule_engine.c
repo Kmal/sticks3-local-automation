@@ -23,19 +23,18 @@ static uint32_t sample_max_gap_ms(rule_source_t source)
     return 0;
 }
 
-static void invalidate_condition(rule_engine_t *engine, size_t i)
+static void invalidate_condition(rule_condition_state_t *state)
 {
-    engine->state[i].condition_true = false;
-    engine->state[i].fired_while_true = false;
-    engine->state[i].pending_pulse = false;
-    engine->state[i].has_last_fact = false;
+    *state = (rule_condition_state_t){0};
 }
 
 void rule_engine_invalidate_source(rule_engine_t *engine, rule_source_t source)
 {
     if (engine == NULL) return;
-    for (size_t i = 0; i < engine->config.rule_count; ++i)
-        if (engine->config.rules[i].when.source == source) invalidate_condition(engine, i);
+    for (size_t i = 0; i < engine->config.rule_count; ++i) {
+        if (engine->config.rules[i].when.source == source)
+            memset(engine->state[i].observations, 0, sizeof(engine->state[i].observations));
+    }
 }
 
 static bool source_key_matches(const char *rule_key, const char *fact_key)
@@ -83,12 +82,6 @@ static bool values_compare(rule_value_t measured, rule_comparator_t comparator, 
     return false;
 }
 
-static void reset_runtime_state(rule_engine_t *engine)
-{
-    memset(engine->state, 0, sizeof(engine->state));
-    engine->next_event_sequence = 1;
-}
-
 bool rule_engine_init(rule_engine_t *engine, const automation_config_t *config)
 {
     if (engine == NULL) {
@@ -110,7 +103,7 @@ bool rule_engine_init(rule_engine_t *engine, const automation_config_t *config)
     memset(engine, 0, sizeof(*engine));
     engine->config = *config;
     free(defaults);
-    reset_runtime_state(engine);
+    engine->next_event_sequence = 1;
     return true;
 }
 
@@ -119,8 +112,16 @@ bool rule_engine_replace_config(rule_engine_t *engine, const automation_config_t
     if (engine == NULL || config == NULL || !automation_config_validate(config, NULL, 0)) {
         return false;
     }
+    rule_state_t next_state[RULE_MAX_RULES] = {0};
+    for (size_t i = 0; i < config->rule_count; ++i) {
+        const automation_rule_t *rule = &config->rules[i];
+        const automation_rule_t *previous = rule_engine_get_rule_by_id(engine, rule->id);
+        if (previous != NULL && automation_rule_same_trigger(previous, rule)) {
+            next_state[i] = engine->state[previous - engine->config.rules];
+        }
+    }
     engine->config = *config;
-    reset_runtime_state(engine);
+    memcpy(engine->state, next_state, sizeof(next_state));
     return true;
 }
 
@@ -129,15 +130,16 @@ static bool source_is_pulse(rule_source_t source)
     return source == RULE_SOURCE_KEY1_SHORT || source == RULE_SOURCE_KEY2_SHORT || source == RULE_SOURCE_GPIO_EDGE;
 }
 
-static size_t evaluate_rule(rule_engine_t *engine, size_t i, uint32_t now,
+static size_t evaluate_rule(rule_engine_t *engine, size_t i, rule_condition_state_t *condition, uint32_t now,
                             rule_event_batch_sink_t sink, void *ctx)
 {
     const automation_rule_t *rule = &engine->config.rules[i];
+    rule_state_t *state = &engine->state[i];
     const bool pulse = source_is_pulse(rule->when.source);
-    if (!rule->enabled || (!engine->state[i].condition_true && !engine->state[i].pending_pulse) ||
-        engine->state[i].fired_while_true ||
-        (uint32_t)(now - engine->state[i].satisfied_since_ms) < rule->when.sustain_ms ||
-        (engine->state[i].has_last_fire && (uint32_t)(now - engine->state[i].last_fire_ms) < rule->cooldown_ms)) return 0;
+    if (!rule->enabled || (!condition->condition_true && !condition->pending_pulse) ||
+        condition->fired_while_true ||
+        (uint32_t)(now - condition->satisfied_since_ms) < rule->when.sustain_ms ||
+        (state->has_last_fire && (uint32_t)(now - state->last_fire_ms) < rule->cooldown_ms)) return 0;
 
     rule_event_batch_t batch = {.event_count = rule->action_count};
     for (size_t j = 0; j < rule->action_count; ++j) {
@@ -149,21 +151,21 @@ static size_t evaluate_rule(rule_engine_t *engine, size_t i, uint32_t now,
         event->source = rule->when.source;
         event->action = rule->actions[j].type;
         event->action_config = rule->actions[j];
-        event->measured_value = engine->state[i].last_value;
-        event->fire_count = engine->state[i].fire_count + 1;
+        event->measured_value = condition->last_value;
+        event->fire_count = state->fire_count + 1;
         (void)strncpy(event->rule_name, rule->name, sizeof(event->rule_name) - 1);
     }
     if (!sink(&batch, ctx)) {
-        if (pulse) invalidate_condition(engine, i);
+        if (pulse) invalidate_condition(condition);
         return 0;
     }
     engine->next_event_sequence += (uint32_t)rule->action_count;
-    engine->state[i].fired_while_true = !pulse;
-    engine->state[i].condition_true = !pulse;
-    engine->state[i].pending_pulse = false;
-    engine->state[i].has_last_fire = true;
-    engine->state[i].last_fire_ms = now;
-    engine->state[i].fire_count++;
+    condition->fired_while_true = !pulse;
+    condition->condition_true = !pulse;
+    condition->pending_pulse = false;
+    state->has_last_fire = true;
+    state->last_fire_ms = now;
+    state->fire_count++;
     return rule->action_count;
 }
 
@@ -171,36 +173,41 @@ size_t rule_engine_process_fact_to_sink(rule_engine_t *engine, const trigger_fac
                                       rule_event_batch_sink_t sink, void *ctx)
 {
     if (engine == NULL || fact == NULL || sink == NULL) return 0;
+    const int adc_channel = fact->source == RULE_SOURCE_ADC_VOLTAGE_MV ? capability_adc_key_index(fact->source_key) : -1;
+    const uint32_t max_gap = sample_max_gap_ms(fact->source);
+    const bool pulse = source_is_pulse(fact->source);
     size_t count = 0;
     for (size_t i = 0; i < engine->config.rule_count; ++i) {
         const automation_rule_t *rule = &engine->config.rules[i];
         if (!rule->enabled || rule->when.source != fact->source || !source_key_matches(rule->when.source_key, fact->source_key)) continue;
         if (rule_source_is_gpio(fact->source) && !rule_gpio_config_equal(&rule->when.gpio, &fact->gpio)) continue;
-        const uint32_t max_gap = sample_max_gap_ms(fact->source);
-        if (max_gap != 0 && engine->state[i].has_last_fact &&
-            (uint32_t)(fact->uptime_ms - engine->state[i].last_fact_ms) > max_gap)
-            invalidate_condition(engine, i);
-        engine->state[i].last_fact_ms = fact->uptime_ms;
-        engine->state[i].has_last_fact = true;
-        const bool pulse = source_is_pulse(fact->source);
+        const bool wildcard_adc = fact->source == RULE_SOURCE_ADC_VOLTAGE_MV && rule->when.source_key[0] == '\0';
+        if (wildcard_adc && adc_channel < 0) continue;
+        rule_state_t *state = &engine->state[i];
+        rule_condition_state_t *condition = &state->observations[wildcard_adc ? (size_t)adc_channel : 0];
+        if (max_gap != 0 && condition->has_last_fact &&
+            (uint32_t)(fact->uptime_ms - condition->last_fact_ms) > max_gap)
+            invalidate_condition(condition);
+        condition->last_fact_ms = fact->uptime_ms;
+        condition->has_last_fact = true;
         const bool now_true = values_compare(fact->value, rule->when.comparator, rule->when.threshold);
         if (!now_true) {
             if (pulse) continue;
-            engine->state[i].condition_true = false;
-            engine->state[i].fired_while_true = false;
-            engine->state[i].pending_pulse = false;
+            condition->condition_true = false;
+            condition->fired_while_true = false;
+            condition->pending_pulse = false;
             continue;
         }
-        if (pulse && engine->state[i].has_last_fire &&
-            (uint32_t)(fact->uptime_ms - engine->state[i].last_fire_ms) < rule->cooldown_ms) continue;
-        if (pulse || !engine->state[i].condition_true) {
-            engine->state[i].satisfied_since_ms = fact->uptime_ms;
-            engine->state[i].fired_while_true = false;
+        if (pulse && state->has_last_fire &&
+            (uint32_t)(fact->uptime_ms - state->last_fire_ms) < rule->cooldown_ms) continue;
+        if (pulse || !condition->condition_true) {
+            condition->satisfied_since_ms = fact->uptime_ms;
+            condition->fired_while_true = false;
         }
-        engine->state[i].condition_true = true;
-        engine->state[i].pending_pulse = pulse;
-        engine->state[i].last_value = fact->value;
-        count += evaluate_rule(engine, i, fact->uptime_ms, sink, ctx);
+        condition->condition_true = true;
+        condition->pending_pulse = pulse;
+        condition->last_value = fact->value;
+        count += evaluate_rule(engine, i, condition, fact->uptime_ms, sink, ctx);
     }
     return count;
 }
@@ -210,14 +217,19 @@ size_t rule_engine_tick_to_sink(rule_engine_t *engine, uint32_t uptime_ms, rule_
     if (engine == NULL || sink == NULL) return 0;
     size_t count = 0;
     for (size_t i = 0; i < engine->config.rule_count; ++i) {
-        const uint32_t max_gap = sample_max_gap_ms(engine->config.rules[i].when.source);
+        const automation_rule_t *rule = &engine->config.rules[i];
+        const uint32_t max_gap = sample_max_gap_ms(rule->when.source);
         if (max_gap != 0) {
-            if (engine->state[i].has_last_fact &&
-                (uint32_t)(uptime_ms - engine->state[i].last_fact_ms) > max_gap)
-                invalidate_condition(engine, i);
+            const size_t observations = rule->when.source == RULE_SOURCE_ADC_VOLTAGE_MV &&
+                                        rule->when.source_key[0] == '\0' ? RULE_ADC_CHANNEL_COUNT : 1;
+            for (size_t j = 0; j < observations; ++j) {
+                rule_condition_state_t *condition = &engine->state[i].observations[j];
+                if (condition->has_last_fact && (uint32_t)(uptime_ms - condition->last_fact_ms) > max_gap)
+                    invalidate_condition(condition);
+            }
             continue;
         }
-        count += evaluate_rule(engine, i, uptime_ms, sink, ctx);
+        count += evaluate_rule(engine, i, &engine->state[i].observations[0], uptime_ms, sink, ctx);
     }
     return count;
 }

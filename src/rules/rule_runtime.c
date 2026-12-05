@@ -5,48 +5,112 @@
 
 #ifdef ESP_PLATFORM
 #include "esp_random.h"
+#include "esp_log.h"
 #endif
 
 
-static bool runtime_build_gpio_triggers(const automation_config_t *config, trigger_gpio_t *out, size_t *out_count)
+static size_t build_gpio_observers(const rule_runtime_t *runtime, const automation_config_t *config,
+                                   trigger_gpio_t observers[RULE_MAX_RULES])
 {
-    if (config == NULL || out == NULL || out_count == NULL) {
-        return false;
-    }
     size_t count = 0;
     for (size_t i = 0; i < config->rule_count; ++i) {
         const automation_rule_t *rule = &config->rules[i];
-        if (!rule->enabled || !rule_source_is_gpio(rule->when.source)) {
-            continue;
+        if (!rule->enabled || !rule_source_is_gpio(rule->when.source)) continue;
+
+        size_t slot = 0;
+        while (slot < count && (observers[slot].source != rule->when.source ||
+               !rule_gpio_config_equal(&observers[slot].config, &rule->when.gpio))) {
+            ++slot;
         }
-        bool duplicate = false;
-        for (size_t j = 0; j < count; ++j) {
-            duplicate |= out[j].source == rule->when.source && rule_gpio_config_equal(&out[j].config, &rule->when.gpio);
+        if (slot == count) {
+            observers[count++] = (trigger_gpio_t){
+                .enabled = true,
+                .source = rule->when.source,
+                .config = rule->when.gpio,
+            };
+            for (size_t j = 0; j < runtime->gpio_trigger_count; ++j) {
+                const trigger_gpio_t *old = &runtime->gpio_triggers[j];
+                if (old->enabled && old->source == rule->when.source &&
+                    rule_gpio_config_equal(&old->config, &rule->when.gpio)) {
+                    observers[slot] = *old;
+                    break;
+                }
+            }
         }
-        if (duplicate) continue;
-        if (count >= RULE_MAX_RULES || !trigger_gpio_init(&out[count], rule->when.source, &rule->when.gpio)) {
-            for (size_t j = 0; j < count; ++j) trigger_gpio_deinit(&out[j]);
-            return false;
+
+        /* A newly attached level rule needs a debounced reading even if its
+         * shared observer was already stable. Edge rules wait for a new edge. */
+        if (rule->when.source == RULE_SOURCE_GPIO_DIGITAL && observers[slot].has_sample) {
+            const automation_rule_t *old = rule_engine_get_rule_by_id(&runtime->engine, rule->id);
+            if (old == NULL || !automation_rule_same_trigger(old, rule)) observers[slot].initial_pending = true;
         }
-        ++count;
     }
-    *out_count = count;
+    return count;
+}
+
+static uint64_t gpio_observer_pins(const trigger_gpio_t *observers, size_t count)
+{
+    uint64_t pins = 0;
+    for (size_t i = 0; i < count; ++i) pins |= UINT64_C(1) << observers[i].config.pin;
+    return pins;
+}
+
+static bool prepare_gpio_pins(const rule_runtime_t *runtime, const trigger_gpio_t *next, size_t count,
+                              uint64_t *touched)
+{
+    for (size_t i = 0; i < count; ++i) {
+        const rule_gpio_config_t *config = &next[i].config;
+        const uint64_t bit = UINT64_C(1) << config->pin;
+        if ((*touched & bit) != 0) continue;
+
+        bool already_configured = false;
+        for (size_t j = 0; j < runtime->gpio_trigger_count; ++j) {
+            const trigger_gpio_t *old = &runtime->gpio_triggers[j];
+            if (old->enabled && old->config.pin == config->pin && old->config.active_low == config->active_low) {
+                already_configured = true;
+                break;
+            }
+        }
+        if (already_configured) continue;
+        *touched |= bit;
+        if (!trigger_gpio_configure_pin(config)) return false;
+    }
     return true;
 }
 
-static bool runtime_apply_gpio_triggers(rule_runtime_t *runtime, const automation_config_t *config)
+static void release_gpio_pins(const trigger_gpio_t *observers, size_t count, uint64_t pins)
 {
-    trigger_gpio_t triggers[RULE_MAX_RULES];
-    size_t count = 0;
-    if (!runtime_build_gpio_triggers(config, triggers, &count)) {
-        return false;
+    for (size_t i = 0; i < count; ++i) {
+        const int pin = observers[i].config.pin;
+        const uint64_t bit = UINT64_C(1) << pin;
+        if ((pins & bit) == 0) continue;
+        trigger_gpio_release_pin(pin);
+        pins &= ~bit;
     }
-    memset(runtime->gpio_triggers, 0, sizeof(runtime->gpio_triggers));
-    if (count > 0) {
-        memcpy(runtime->gpio_triggers, triggers, count * sizeof(triggers[0]));
+}
+
+static void restore_gpio_pins(rule_runtime_t *runtime, uint64_t pins)
+{
+    for (size_t i = 0; i < runtime->gpio_trigger_count; ++i) {
+        trigger_gpio_t *observer = &runtime->gpio_triggers[i];
+        const int pin = observer->config.pin;
+        const uint64_t bit = UINT64_C(1) << pin;
+        if ((pins & bit) == 0) continue;
+        pins &= ~bit;
+        if (trigger_gpio_configure_pin(&observer->config)) continue;
+
+#ifdef ESP_PLATFORM
+        ESP_LOGE("RULE_RUNTIME", "Could not restore GPIO %d after configuration failed", pin);
+#endif
+        for (size_t j = 0; j < runtime->gpio_trigger_count; ++j) {
+            if (runtime->gpio_triggers[j].config.pin == pin) runtime->gpio_triggers[j].enabled = false;
+        }
+        for (size_t j = 0; j < runtime->engine.config.rule_count; ++j) {
+            const rule_condition_t *when = &runtime->engine.config.rules[j].when;
+            if (rule_source_is_gpio(when->source) && when->gpio.pin == pin)
+                runtime->engine.state[j].observations[0] = (rule_condition_state_t){0};
+        }
     }
-    runtime->gpio_trigger_count = count;
-    return true;
 }
 
 static bool runtime_fact_sink(const trigger_fact_t *fact, void *user_ctx)
@@ -91,12 +155,16 @@ bool rule_runtime_init(rule_runtime_t *runtime, const automation_config_t *confi
     hardware_fact_service_config_t hw_cfg;
     hardware_fact_service_config_for_rules(&hw_cfg, config);
     (void)hardware_fact_service_init(&runtime->hardware_facts, &runtime->trigger_adapter, &hw_cfg);
-    if (!runtime_apply_gpio_triggers(runtime, config)) {
+    const size_t count = build_gpio_observers(runtime, config, runtime->gpio_triggers);
+    uint64_t touched = 0;
+    if (!prepare_gpio_pins(runtime, runtime->gpio_triggers, count, &touched)) {
+        release_gpio_pins(runtime->gpio_triggers, count, touched);
         action_dispatcher_stop(&runtime->dispatcher);
         hardware_fact_service_deinit(&runtime->hardware_facts);
         free(defaults);
         return false;
     }
+    runtime->gpio_trigger_count = count;
     free(defaults);
     return true;
 }
@@ -116,33 +184,34 @@ bool rule_runtime_replace_config_with_commit(rule_runtime_t *runtime, const auto
      * without making rule input wait for an I2C timeout. */
     if (hardware_changed && atomic_exchange(&runtime->hardware_busy, true)) return false;
 
-    /* Release ADC pin ownership before setting up newly selected GPIO inputs. */
-    if (hardware_changed) hardware_fact_service_deinit(&runtime->hardware_facts);
-    for (size_t i = 0; i < runtime->gpio_trigger_count; ++i) trigger_gpio_deinit(&runtime->gpio_triggers[i]);
-    trigger_gpio_t triggers[RULE_MAX_RULES];
-    size_t count = 0;
-    const bool prepared = runtime_build_gpio_triggers(config, triggers, &count);
-    if (!prepared || (commit != NULL && !commit(config, ctx))) {
-        for (size_t i = 0; i < count; ++i) trigger_gpio_deinit(&triggers[i]);
-        if (hardware_changed) {
-            (void)hardware_fact_service_init(&runtime->hardware_facts, &runtime->trigger_adapter, &old);
-            atomic_store(&runtime->hardware_busy, false);
-        }
-        if (!runtime_apply_gpio_triggers(runtime, &runtime->engine.config))
-            runtime->gpio_trigger_count = 0;
+    trigger_gpio_t next[RULE_MAX_RULES] = {0};
+    const size_t count = build_gpio_observers(runtime, config, next);
+    const uint64_t old_pins = gpio_observer_pins(runtime->gpio_triggers, runtime->gpio_trigger_count);
+    const uint64_t new_pins = gpio_observer_pins(next, count);
+    const bool adc_suspended = hardware_changed && (runtime->hardware_facts.adc.gpio_mask & new_pins) != 0;
+    if (adc_suspended) hardware_fact_service_suspend_adc(&runtime->hardware_facts);
+
+    uint64_t touched = 0;
+    if (!prepare_gpio_pins(runtime, next, count, &touched) || (commit != NULL && !commit(config, ctx))) {
+        release_gpio_pins(next, count, touched & ~old_pins);
+        restore_gpio_pins(runtime, touched & old_pins);
+        if (adc_suspended) hardware_fact_service_reconfigure(&runtime->hardware_facts, &old);
+        if (hardware_changed) atomic_store(&runtime->hardware_busy, false);
         return false;
     }
-    if (hardware_changed) {
-        (void)hardware_fact_service_init(&runtime->hardware_facts, &runtime->trigger_adapter, &hw_cfg);
-        atomic_store(&runtime->hardware_busy, false);
+
+    release_gpio_pins(runtime->gpio_triggers, runtime->gpio_trigger_count, old_pins & ~new_pins);
+    if (hardware_changed) hardware_fact_service_reconfigure(&runtime->hardware_facts, &hw_cfg);
+    /* The same validated snapshot was passed to the persistence callback. */
+    const bool replaced = rule_engine_replace_config(&runtime->engine, config);
+    if (!replaced) {
+        if (hardware_changed) atomic_store(&runtime->hardware_busy, false);
+        return false;
     }
-    if (!rule_engine_replace_config(&runtime->engine, config)) return false;
     if (++runtime->config_revision == 0) runtime->config_revision = 1;
-    memset(runtime->gpio_triggers, 0, sizeof(runtime->gpio_triggers));
-    if (count > 0) {
-        memcpy(runtime->gpio_triggers, triggers, count * sizeof(triggers[0]));
-    }
+    memcpy(runtime->gpio_triggers, next, sizeof(next));
     runtime->gpio_trigger_count = count;
+    if (hardware_changed) atomic_store(&runtime->hardware_busy, false);
     return true;
 }
 
