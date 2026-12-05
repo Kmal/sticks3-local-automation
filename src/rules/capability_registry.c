@@ -1,5 +1,4 @@
 #include "capability_registry.h"
-#include "board_sticks3.h"
 #include "sdkconfig.h"
 
 #include <stdio.h>
@@ -39,15 +38,8 @@ static void set_error(char *error, size_t error_len, const char *message)
     }
 }
 
-static bool pin_is_one_of(int pin, const int *pins, size_t count)
-{
-    for (size_t i = 0; i < count; ++i) {
-        if (pin == pins[i]) {
-            return true;
-        }
-    }
-    return false;
-}
+/* StickS3 external inputs with no reserved board function. */
+static const int s_user_gpio_pins[] = {4, 5, 6, 7, 8, 9, 10};
 
 static bool profile_valid(rule_gpio_profile_t profile)
 {
@@ -224,39 +216,11 @@ bool capability_gpio_source_profile_validate(rule_source_t source, const rule_gp
         return false;
     }
 
-    if (gpio->pin < 0 || gpio->pin > 48) {
-        set_error(error, error_len, "gpio pin out of range");
-        return false;
-    }
-    const int lcd_pins[] = {BOARD_LCD_MOSI_GPIO, BOARD_LCD_SCLK_GPIO, BOARD_LCD_DC_GPIO, BOARD_LCD_CS_GPIO,
-                            BOARD_LCD_RST_GPIO, BOARD_LCD_BL_GPIO};
-    const int i2c_pins[] = {BOARD_I2C_SDA_IO, BOARD_I2C_SCL_IO};
-    const int i2s_pins[] = {BOARD_I2S_DO_IO, BOARD_I2S_BCK_IO, BOARD_I2S_WS_IO, BOARD_I2S_DI_IO, BOARD_I2S_MCLK_IO};
-    const int button_pins[] = {BOARD_BUTTON_KEY1_GPIO, BOARD_BUTTON_KEY2_GPIO};
-    const int ir_pins[] = {BOARD_IR_TX_GPIO, BOARD_IR_RX_GPIO};
-    const int boot_usb_risk_pins[] = {0, 19, 20, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37};
-    if (pin_is_one_of(gpio->pin, lcd_pins, sizeof(lcd_pins) / sizeof(lcd_pins[0]))) {
-        set_error(error, error_len, "gpio pin conflicts with lcd");
-        return false;
-    }
-    if (pin_is_one_of(gpio->pin, i2c_pins, sizeof(i2c_pins) / sizeof(i2c_pins[0]))) {
-        set_error(error, error_len, "gpio pin conflicts with i2c");
-        return false;
-    }
-    if (pin_is_one_of(gpio->pin, i2s_pins, sizeof(i2s_pins) / sizeof(i2s_pins[0]))) {
-        set_error(error, error_len, "gpio pin conflicts with audio");
-        return false;
-    }
-    if (pin_is_one_of(gpio->pin, button_pins, sizeof(button_pins) / sizeof(button_pins[0]))) {
-        set_error(error, error_len, "gpio pin conflicts with buttons");
-        return false;
-    }
-    if (pin_is_one_of(gpio->pin, ir_pins, sizeof(ir_pins) / sizeof(ir_pins[0]))) {
-        set_error(error, error_len, "gpio pin conflicts with ir");
-        return false;
-    }
-    if (pin_is_one_of(gpio->pin, boot_usb_risk_pins, sizeof(boot_usb_risk_pins) / sizeof(boot_usb_risk_pins[0]))) {
-        set_error(error, error_len, "gpio pin has boot usb or internal risk");
+    bool allowed = false;
+    for (size_t i = 0; i < sizeof(s_user_gpio_pins) / sizeof(s_user_gpio_pins[0]); ++i)
+        allowed |= gpio->pin == s_user_gpio_pins[i];
+    if (!allowed) {
+        set_error(error, error_len, "gpio pin is not a supported StickS3 input");
         return false;
     }
     if ((gpio->profile == RULE_GPIO_PROFILE_DEBOUNCED_CONTACT || gpio->profile == RULE_GPIO_PROFILE_RISING_EDGE ||
@@ -353,11 +317,12 @@ size_t capability_build_json(char *out, size_t out_len)
         }
         first = false;
         const int written = snprintf(out + used, out_len - used,
-                                     "{\"name\":\"%s\",\"schema_supported\":%s,\"runtime_available\":%s,\"reason\":\"%s\"}",
+                                     "{\"name\":\"%s\",\"schema_supported\":%s,\"runtime_available\":%s,\"reason\":\"%s\",\"value_kind\":\"%s\"}",
                                      s_source_caps[i].name,
                                      s_source_caps[i].schema_supported ? "true" : "false",
                                      s_source_caps[i].runtime_available ? "true" : "false",
-                                     s_source_caps[i].reason);
+                                     s_source_caps[i].reason,
+                                     rule_source_value_kind(s_source_caps[i].source) == RULE_VALUE_I32 ? "i32" : "bool");
         if (written < 0 || (size_t)written >= out_len - used) {
             used = out_len > 0 ? out_len - 1u : 0;
             return used;
@@ -397,6 +362,13 @@ size_t capability_build_json(char *out, size_t out_len)
                      "{\"name\":\"frequency\",\"supported\":false,\"source\":\"gpio.frequency_hz\"}]")) {
         return used;
     }
+    if (!append_text(out, out_len, &used, ",\"gpio_pins\":[")) return used;
+    for (size_t i = 0; i < sizeof(s_user_gpio_pins) / sizeof(s_user_gpio_pins[0]); ++i) {
+        char pin[8];
+        (void)snprintf(pin, sizeof(pin), "%s%d", i ? "," : "", s_user_gpio_pins[i]);
+        if (!append_text(out, out_len, &used, pin)) return used;
+    }
+    if (!append_text(out, out_len, &used, "]")) return used;
     if (!append_text(out, out_len, &used, ",\"hat_sources\":[")) {
         return used;
     }

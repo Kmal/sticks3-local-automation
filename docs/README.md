@@ -114,7 +114,7 @@ When enabled, the web server exposes a small local configuration UI at `/` plus 
 | `/api/auth` | GET/POST | Public browser access-request/status/cancellation endpoint; approval is device-only. |
 | `/api/status` | GET | Rule/web status, last action result, HTTP network readiness, Wi-Fi status, heap/stack margins, queue depths, and rejected-action count. |
 | `/api/time` | GET/POST | Read or update the configured timezone used by the status UI clock. |
-| `/api/capabilities` | GET | Supported/disabled trigger sources, actions, GPIO profiles, HAT placeholders, and pin-conflict classes. |
+| `/api/capabilities` | GET | Supported/disabled trigger sources, threshold value kinds, actions, supported GPIO pins and profiles, and HAT placeholders. |
 | `/api/config` | GET/POST | Read/import a nested rules/actions snapshot; no flat-form or preset-command input. |
 | `/api/wifi/status` | GET | Wi-Fi station/AP state, AP name, AP channel/max connections, and web URL. |
 | `/api/wifi/scan` | POST | Scan nearby Wi-Fi networks. |
@@ -129,7 +129,7 @@ When enabled, the web server exposes a small local configuration UI at `/` plus 
 
 #### Configuration edit contract
 
-`POST /api/config` accepts a nested `rules` snapshot. Each rule contains an `actions` array. Exports contain rule fields only inside `rules`, without duplicate first-rule fields at the root. JSON number spelling, whitespace, string escaping, and UTF-8 follow [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259.html); integer fields also enforce their schema range and reject fractional values. Duplicate decoded keys, trailing content, embedded NULs, invalid field types (including inactive threshold/GPIO fields), and overlong strings are rejected before changing runtime or stored configuration. Unknown fields remain allowed within the existing size, depth, and node limits.
+Read `GET /api/config` before writing and include its `revision` in `POST /api/config`. A stale revision returns HTTP 409 and preserves the saved rules. A write can carry a nested `rules` snapshot or an `edit_rule` object with an existing rule ID and its changes. The browser reads a fresh revision when a user explicitly imports a backup. Each rule contains an `actions` array. Exports contain rule fields only inside `rules`, without duplicate first-rule fields at the root. JSON number spelling, whitespace, string escaping, and UTF-8 follow [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259.html); integer fields also enforce their schema range and reject fractional values. Duplicate decoded keys, trailing content, embedded NULs, invalid field types (including inactive threshold/GPIO fields), and overlong strings are rejected before changing runtime or stored configuration. Unknown fields remain allowed within the existing size, depth, and node limits.
 
 Flat first-rule forms, literal commands, preset objects, missing action arrays, and empty requests are rejected. Rule names, URLs, and tokens remain ordinary data.
 
@@ -226,6 +226,8 @@ LCD flow uses the onboard buttons when the menu is open:
 | KEY1 long from the idle status view | Open `Main`. |
 
 KEY2 double-click allows up to 500 ms between the two debounced releases. A single click is dispatched after this window expires, adding about half a second before moving next.
+
+On the Main screen, hold KEY2 to switch to the idle automation screen. Short KEY1 and KEY2 presses can fire their configured rules there. Hold KEY1 to reopen Main. Approval prompts and the keyboard keep focus while displayed.
 
 When the 9-key input overlay is active, the LCD shows a 4x4 phone-style pad (`1`, `2ABC`, `3DEF`, `-` / `4GHI`, `5JKL`, `6MNO`, `.` / `7PQRS`, `8TUV`, `9WXYZ`, `DEL` / `*#(`, `0+`, space, `Next`). KEY1 short selects the current key, KEY2 short moves to the next key, and KEY2 long moves to the previous key. Repeated selects on a phone key cycle through the digit, lowercase letters, and uppercase letters, for example `2`, `a`, `b`, `c`, `A`, `B`, `C`; after 2 seconds without another select the current character is committed. Secret fields temporarily show only the pending character and mask committed characters as `*`, while normal fields keep committed characters visible.
 
@@ -352,7 +354,7 @@ The focused status UI button/input architecture review is recorded in `docs/stat
 
 ## Development checks
 
-The firmware targets ESP-IDF v6.1 and ESP32-S3. Activate an ESP-IDF v6.1
+The firmware targets ESP-IDF v6.1.1 and ESP32-S3. Activate an ESP-IDF v6.1.1
 environment before configuring or building the project, then select the target
 with `idf.py set-target esp32s3`.
 
@@ -373,6 +375,14 @@ tests/host/run_host_tests.sh
 ```
 
 ESP-IDF build/flash validation still requires an ESP-IDF environment and attached hardware.
+
+For compiler static analysis, run the **StickS3 GCC Static Analysis** workflow
+from GitHub Actions or run `bash tools/ci_build_profiles.sh static-analysis`
+after activating the ESP-IDF v6.1.1 GCC toolchain. The job builds the default
+ESP32-S3 profile with GCC `-fanalyzer` on first-party firmware sources and
+uploads the build log as `sticks3-gcc-static-analysis`. Analyzer warnings are
+reported for triage. Build errors still fail the job. Locally, the log is
+written to `build-static-analysis/gcc-analyzer.log`.
 
 ## Reference documents
 

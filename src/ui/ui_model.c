@@ -217,6 +217,7 @@ bool ui_runtime_load_automation(ui_runtime_t *ui, uint8_t automation_index)
     slot->rule_index = automation_index;
     if (automation_index < RULE_MAX_RULES) {
         automation_rule_t *rule = &config->rules[automation_index];
+        slot->rule_id = automation_index < config->rule_count ? rule->id : 0;
         slot->enabled = rule->enabled;
         slot->trigger_source = rule->when.source;
         slot->action_kind = rule->action_count > 0u ? rule->actions[0].type : RULE_ACTION_LOCAL_UI;
@@ -234,6 +235,14 @@ bool ui_automation_apply_edit(automation_config_t *config, uint8_t automation_in
 {
     if (config == NULL || slot == NULL || automation_index >= UI_AUTOMATION_VISIBLE_COUNT ||
         edit < UI_AUTOMATION_EDIT_ENABLED || edit > UI_AUTOMATION_EDIT_ACTION) return false;
+    if (slot->rule_id != 0) {
+        size_t index = 0;
+        while (index < config->rule_count && config->rules[index].id != slot->rule_id) ++index;
+        if (index == config->rule_count) return false;
+        automation_index = (uint8_t)index;
+    } else if (automation_index < config->rule_count) {
+        return false;
+    }
     if (config->rule_count <= automation_index) {
         for (size_t i = config->rule_count; i <= automation_index; ++i) {
             automation_rule_t *added = &config->rules[i];
@@ -285,6 +294,11 @@ bool ui_runtime_save_automation(ui_runtime_t *ui, uint8_t automation_index, ui_a
 #endif
     if (ok) {
         const automation_rule_t *rule = &config->rules[automation_index];
+        if (slot->rule_id != 0) {
+            for (size_t i = 0; i < config->rule_count; ++i)
+                if (config->rules[i].id == slot->rule_id) rule = &config->rules[i];
+        }
+        slot->rule_id = rule->id;
         slot->enabled = rule->enabled;
         slot->trigger_source = rule->when.source;
         slot->action_kind = rule->actions[0].type;

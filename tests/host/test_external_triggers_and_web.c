@@ -54,7 +54,17 @@ static void capture_config_changed(const automation_config_t *config, void *ctx)
 static bool request_with_snapshot(rule_web_t *web, rule_web_method_t method, const char *path,
                                   const char *body, char *out, size_t out_len)
 {
+    char *with_revision = NULL;
+    if (method == RULE_WEB_METHOD_POST && strcmp(path, "/api/config") == 0 &&
+        body != NULL && body[0] == '{' && strlen(body) < 32700 && strstr(body, "\"revision\"") == NULL) {
+        with_revision = malloc(strlen(body) + 32);
+        ASSERT_TRUE(with_revision != NULL);
+        snprintf(with_revision, strlen(body) + 32, "{\"revision\":%lu,%s",
+                 (unsigned long)web->runtime->config_revision, body + 1);
+        body = with_revision;
+    }
     bool ok = rule_web_handle_request(web, method, path, body, out, out_len);
+    free(with_revision);
     if (ok && method == RULE_WEB_METHOD_POST && strcmp(path, "/api/config") == 0 && strcmp(out, "{\"ok\":true}") == 0)
         return rule_web_handle_request(web, RULE_WEB_METHOD_GET, path, NULL, out, out_len);
     return ok;
@@ -678,10 +688,10 @@ static void test_browser_lcd_roundtrip_preserves_unedited_settings(void)
     automation_config_t saved;
     ASSERT_TRUE(rule_config_store_load(&store, &saved));
     ASSERT_TRUE(memcmp(&config, &saved, sizeof(config)) == 0);
-    /* Production's config-changed callback reloads the committed LCD edit. */
+    /* An older browser must not restore configuration predating the LCD edit. */
     ASSERT_TRUE(rule_runtime_replace_config(&runtime, &saved));
     ASSERT_TRUE(request_with_snapshot(&web, RULE_WEB_METHOD_POST, "/api/config", exported, response, sizeof(response)));
-    config.rules[0].enabled = false;
+    ASSERT_TRUE(strstr(response, "configuration changed") != NULL);
     ASSERT_TRUE(memcmp(&config, &runtime.engine.config, sizeof(config)) == 0);
     ASSERT_TRUE(ui_runtime_load_automation(&ui, 0));
     /* Reselecting an existing type must retain its custom parameters. */
@@ -764,8 +774,22 @@ static void test_session_authorization_and_small_config_ack(void)
     for (int i = 0; i < 20; ++i) ASSERT_FALSE(rule_web_authorize(&web, "wrong"));
     ASSERT_TRUE(rule_web_authorize(&web, token)); /* Invalid traffic cannot lock out an approved browser. */
     char ack[32];
-    ASSERT_TRUE(rule_web_handle_request(&web, RULE_WEB_METHOD_POST, "/api/config", "{\"schema_version\":1,\"rules\":[]}", ack, sizeof(ack)));
+    char body[128];
+    snprintf(body, sizeof(body), "{\"schema_version\":1,\"revision\":%lu,\"rules\":[]}", (unsigned long)runtime.config_revision);
+    ASSERT_TRUE(rule_web_handle_request(&web, RULE_WEB_METHOD_POST, "/api/config", body, ack, sizeof(ack)));
     ASSERT_TRUE(strcmp(ack, "{\"ok\":true}") == 0);
+    char conflict[128];
+    ASSERT_TRUE(rule_web_handle_request(&web, RULE_WEB_METHOD_POST, "/api/config", body, conflict, sizeof(conflict)));
+    ASSERT_TRUE(strstr(conflict, "configuration changed") != NULL);
+    ASSERT_TRUE(runtime.engine.config.rule_count == 0);
+    ASSERT_TRUE(rule_runtime_replace_config(&runtime, &config));
+    const uint32_t revision = runtime.config_revision;
+    snprintf(body, sizeof(body), "{\"revision\":%lu,\"edit_rule\":{\"id\":2,\"name\":\"ID edit\",\"actions\":[{\"action\":\"local_ui\"}]}}",
+             (unsigned long)revision);
+    ASSERT_TRUE(rule_web_handle_request(&web, RULE_WEB_METHOD_POST, "/api/config", body, ack, sizeof(ack)));
+    ASSERT_TRUE(strcmp(ack, "{\"ok\":true}") == 0);
+    ASSERT_TRUE(strcmp(runtime.engine.config.rules[1].name, "ID edit") == 0);
+    ASSERT_TRUE(memcmp(&runtime.engine.config.rules[0], &config.rules[0], sizeof(config.rules[0])) == 0);
     rule_web_stop(&web);
     ASSERT_FALSE(rule_web_authorize(&web, token));
     ASSERT_EQ_U32(0, rule_web_pending_auth(&web, 2));

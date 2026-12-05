@@ -3,6 +3,13 @@
 set -euo pipefail
 
 case "${1:-}" in
+  static-analysis)
+    mkdir -p build-static-analysis
+    idf.py -B build-static-analysis \
+      -D "SDKCONFIG=${PWD}/build-static-analysis/sdkconfig" \
+      -D IDF_TARGET=esp32s3 \
+      -D STICKS3_GCC_STATIC_ANALYSIS=ON clean build 2>&1 | tee build-static-analysis/gcc-analyzer.log
+    ;;
   disabled)
     idf.py -B build-features-disabled \
       -D "SDKCONFIG=${PWD}/build-features-disabled/sdkconfig" \
@@ -37,7 +44,7 @@ PYCONFIG
     done
     ;;
   *)
-    printf 'Usage: bash tools/ci_build_profiles.sh {disabled|uac}\n' >&2
+    printf 'Usage: bash tools/ci_build_profiles.sh {static-analysis|disabled|uac}\n' >&2
     exit 2
     ;;
 esac

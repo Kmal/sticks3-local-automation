@@ -96,7 +96,7 @@ ES8311 (`0x18`), BMI270 (`0x68`), and M5PM1 (`0x6e`) share the GPIO47/GPIO48 I2C
 
 ## Automation hardware scope
 
-Safe GPIO digital and edge triggers are implemented only behind conflict validation. Pins used by LCD, I2C, I2S/audio, the two StickS3 buttons, IR, boot/USB, or internal-risk functions are rejected before a rule can be saved. Battery percent, USB/external-power present, BMI270 motion, and safe ADC1 facts are compiled by the default `config/sdkconfig.defaults` profile and remain behind separate Kconfig gates for menuconfig opt-out builds. HAT sensors/actions and GPIO pulse/frequency facts remain disabled until their hardware behavior and routing are verified.
+GPIO digital and edge triggers use the same board allowlist for both rule saves and the Web GPIO check. GPIO4–8 are available on the Hat2-Bus and GPIO9–10 on Grove. Pins used by LCD, I2C, I2S/audio, the two StickS3 buttons, IR, boot/USB, or internal-risk functions are rejected before a rule can be saved. Battery percent, USB/external-power present, BMI270 motion, and safe ADC1 facts are compiled by the default `config/sdkconfig.defaults` profile and remain behind separate Kconfig gates for menuconfig opt-out builds. HAT sensors/actions and GPIO pulse/frequency facts remain disabled until their hardware behavior and routing are verified.
 
 ## Unknowns / deferred decisions
 

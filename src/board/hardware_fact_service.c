@@ -132,10 +132,9 @@ esp_err_t hardware_fact_service_init(hardware_fact_service_t *service,
     return ESP_OK;
 }
 
-size_t hardware_fact_service_poll(hardware_fact_service_t *service,
-                                  uint32_t uptime_ms)
+size_t hardware_fact_service_poll_to(hardware_fact_service_t *service, trigger_adapter_t *adapter, uint32_t uptime_ms)
 {
-    if (service == NULL || !service->initialized || service->adapter == NULL) {
+    if (service == NULL || !service->initialized || adapter == NULL) {
         return 0;
     }
     if (service->has_polled && service->config.poll_interval_ms > 0 &&
@@ -151,7 +150,7 @@ size_t hardware_fact_service_poll(hardware_fact_service_t *service,
         if (board_power_read_status(&status) == ESP_OK) {
             if (service->config.enable_battery) {
                 if (status.valid) {
-                    if (emit_i32_fact(service->adapter, RULE_SOURCE_BATTERY_PERCENT, "", status.battery_percent, uptime_ms)) {
+                    if (emit_i32_fact(adapter, RULE_SOURCE_BATTERY_PERCENT, "", status.battery_percent, uptime_ms)) {
                         ++emitted;
                     }
                     service->last_battery_valid = true;
@@ -162,7 +161,7 @@ size_t hardware_fact_service_poll(hardware_fact_service_t *service,
             }
             if (service->config.enable_usb_power) {
                 if (status.usb_valid) {
-                    if (emit_bool_fact(service->adapter, RULE_SOURCE_POWER_USB_PRESENT, "", status.usb_present, uptime_ms)) {
+                    if (emit_bool_fact(adapter, RULE_SOURCE_POWER_USB_PRESENT, "", status.usb_present, uptime_ms)) {
                         ++emitted;
                     }
                     service->last_usb_valid = true;
@@ -176,7 +175,7 @@ size_t hardware_fact_service_poll(hardware_fact_service_t *service,
     if (service->config.enable_bmi270) {
         bool motion = false;
         if (bmi270_motion_poll(&service->motion_state, BOARD_I2C_PORT, BOARD_BMI270_ADDR, uptime_ms, &motion) == ESP_OK) {
-            if (emit_bool_fact(service->adapter, RULE_SOURCE_BMI270_MOTION, "", motion, uptime_ms)) {
+            if (emit_bool_fact(adapter, RULE_SOURCE_BMI270_MOTION, "", motion, uptime_ms)) {
                 ++emitted;
             }
             service->last_motion = motion;
@@ -192,11 +191,17 @@ size_t hardware_fact_service_poll(hardware_fact_service_t *service,
             }
             board_adc_sample_t sample;
             if (board_adc_read_mv(&service->adc, &channels[i], &sample) == ESP_OK) {
-                if (emit_i32_fact(service->adapter, RULE_SOURCE_ADC_VOLTAGE_MV, channels[i].source_key, sample.voltage_mv, uptime_ms)) {
+                if (emit_i32_fact(adapter, RULE_SOURCE_ADC_VOLTAGE_MV, channels[i].source_key, sample.voltage_mv, uptime_ms)) {
                     ++emitted;
                 }
             }
         }
     }
     return emitted;
+}
+
+
+size_t hardware_fact_service_poll(hardware_fact_service_t *service, uint32_t uptime_ms)
+{
+    return service != NULL ? hardware_fact_service_poll_to(service, service->adapter, uptime_ms) : 0;
 }

@@ -53,6 +53,7 @@ set(APP_SRCS
 )
 set(APP_REQUIRES
     esp_system
+    esp_hw_support
     nvs_flash
     esp_netif
     esp_event
@@ -120,3 +121,17 @@ idf_component_register(
     PRIV_REQUIRES ${APP_PRIV_REQUIRES}
 )
 target_compile_definitions(${COMPONENT_LIB} PRIVATE CJSON_NESTING_LIMIT=16)
+
+option(STICKS3_GCC_STATIC_ANALYSIS "Run GCC static analysis on StickS3 sources" OFF)
+if(STICKS3_GCC_STATIC_ANALYSIS)
+    if(NOT CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        message(FATAL_ERROR "STICKS3_GCC_STATIC_ANALYSIS requires the ESP-IDF GCC toolchain")
+    endif()
+    # APP_SRCS uses relative paths for firmware and absolute paths for generated/vendor code.
+    foreach(source IN LISTS APP_SRCS)
+        if(NOT IS_ABSOLUTE "${source}")
+            set_property(SOURCE "${source}" APPEND PROPERTY COMPILE_OPTIONS
+                         -fanalyzer -Wno-error -fdiagnostics-color=never)
+        endif()
+    endforeach()
+endif()

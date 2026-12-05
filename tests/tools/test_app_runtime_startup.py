@@ -35,7 +35,7 @@ static struct { bool opened; } s_rule_store = {true};
 static int s_rule_config;
 static bool s_rule_runtime_ready;
 static SemaphoreHandle_t s_rule_mutex;
-static TaskHandle_t s_rule_gpio_task, s_rule_network_task, s_rule_ble_task;
+static TaskHandle_t s_rule_gpio_task, s_rule_network_task, s_rule_hardware_task, s_rule_ble_task;
 static bool fail_mutex, fail_core;
 static int fail_task, task_calls, deleted_tasks, stopped_workers, core_calls;
 static bool rule_config_store_open(void *store) { return true; }
@@ -58,6 +58,7 @@ SENDER(speaker)
 SENDER(ble)
 static void app_rule_gpio_poll_task(void *ctx) {}
 static void app_rule_network_state_task(void *ctx) {}
+static void app_rule_hardware_poll_task(void *ctx) {}
 static void app_rule_ble_state_task(void *ctx) {}
 static BaseType_t xTaskCreate(void (*fn)(void *), const char *name, int stack, void *ctx, int priority, TaskHandle_t *out) {
     task_calls++;
@@ -75,7 +76,7 @@ static void reset(void) {
     task_calls = deleted_tasks = stopped_workers = core_calls = 0;
     s_rule_runtime_ready = false;
     s_rule_mutex = NULL;
-    s_rule_gpio_task = s_rule_network_task = s_rule_ble_task = NULL;
+    s_rule_gpio_task = s_rule_network_task = s_rule_hardware_task = s_rule_ble_task = NULL;
 }
 int main(void) {
     reset(); fail_mutex = true;
@@ -84,16 +85,16 @@ int main(void) {
     reset(); fail_core = true;
     assert(!app_rule_runtime_init());
     assert(!s_rule_runtime_ready && core_calls == 1 && task_calls == 0);
-    for (int i = 1; i <= 3; i++) {
+    for (int i = 1; i <= 4; i++) {
         reset(); fail_task = i;
         assert(!app_rule_runtime_init());
         assert(!s_rule_runtime_ready && task_calls == i);
         assert(deleted_tasks == i - 1 && stopped_workers == 1);
-        assert(!s_rule_gpio_task && !s_rule_network_task && !s_rule_ble_task);
+        assert(!s_rule_gpio_task && !s_rule_network_task && !s_rule_hardware_task && !s_rule_ble_task);
     }
     reset();
     assert(app_rule_runtime_init());
-    assert(s_rule_runtime_ready && task_calls == 3 && stopped_workers == 0);
+    assert(s_rule_runtime_ready && task_calls == 4 && stopped_workers == 0);
     puts("app runtime startup failure tests passed");
 }
 '''

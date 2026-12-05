@@ -41,6 +41,11 @@ typedef struct __attribute__((packed)) {
     char rule_name[BLE_RULE_EVENT_NAME_BYTES];
 } ble_rule_event_packet_t;
 
+static inline int ble_rule_event_fits_mtu(uint16_t mtu)
+{
+    return mtu >= sizeof(ble_rule_event_packet_t) + 3u;
+}
+
 #ifdef __cplusplus
 }
 #endif

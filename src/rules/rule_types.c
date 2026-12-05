@@ -263,6 +263,21 @@ void automation_config_set_defaults(automation_config_t *config)
     button->cooldown_ms = 500;
 }
 
+rule_value_kind_t rule_source_value_kind(rule_source_t source)
+{
+    switch (source) {
+    case RULE_SOURCE_SOUND_RMS_DBFS:
+    case RULE_SOURCE_SOUND_PEAK_DBFS:
+    case RULE_SOURCE_BATTERY_PERCENT:
+    case RULE_SOURCE_ADC_VOLTAGE_MV:
+    case RULE_SOURCE_GPIO_PULSE_COUNT:
+    case RULE_SOURCE_GPIO_FREQUENCY_HZ:
+        return RULE_VALUE_I32;
+    default:
+        return RULE_VALUE_BOOL;
+    }
+}
+
 bool automation_rule_validate(const automation_rule_t *rule, char *error, size_t error_len)
 {
     if (rule == NULL) {
@@ -289,8 +304,8 @@ bool automation_rule_validate(const automation_rule_t *rule, char *error, size_t
         set_error(error, error_len, "invalid comparator");
         return false;
     }
-    if (rule->when.threshold.kind != RULE_VALUE_BOOL && rule->when.threshold.kind != RULE_VALUE_I32) {
-        set_error(error, error_len, "invalid value type");
+    if (rule->when.threshold.kind != rule_source_value_kind(rule->when.source)) {
+        set_error(error, error_len, "threshold type does not match trigger source");
         return false;
     }
     if (!comparator_supports_value(rule->when.comparator, rule->when.threshold.kind)) {
@@ -315,8 +330,10 @@ bool automation_rule_validate(const automation_rule_t *rule, char *error, size_t
         return false;
     }
     if (rule_source_is_gpio(rule->when.source)) {
-        if (rule->when.source_key[0] == '\0') {
-            set_error(error, error_len, "gpio source requires a validated profile key");
+        char expected[RULE_SOURCE_KEY_MAX];
+        (void)snprintf(expected, sizeof(expected), "%s.%d", rule_source_name(rule->when.source), rule->when.gpio.pin);
+        if (strcmp(rule->when.source_key, expected) != 0) {
+            set_error(error, error_len, "gpio source key does not match pin");
             return false;
         }
         if (!capability_gpio_source_profile_validate(rule->when.source, &rule->when.gpio, error, error_len)) {

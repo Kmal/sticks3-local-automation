@@ -79,7 +79,7 @@ jobs:
       - name: Build firmware and 0x0 factory image
         uses: espressif/esp-idf-ci-action@v1
         with:
-          esp_idf_version: v6.1
+          esp_idf_version: v6.1.1
           target: esp32s3
           command: |
             idf.py set-target esp32s3
@@ -115,14 +115,14 @@ jobs:
       - name: Compile disabled feature profile
         uses: espressif/esp-idf-ci-action@v1
         with:
-          esp_idf_version: v6.1
+          esp_idf_version: v6.1.1
           target: esp32s3
           command: bash tools/ci_build_profiles.sh disabled
 
       - name: Compile experimental UAC variants
         uses: espressif/esp-idf-ci-action@v1
         with:
-          esp_idf_version: v6.1
+          esp_idf_version: v6.1.1
           target: esp32s3
           command: bash tools/ci_build_profiles.sh uac
 

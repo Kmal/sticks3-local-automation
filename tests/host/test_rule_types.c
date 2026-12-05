@@ -27,7 +27,9 @@ static void set_http_url(automation_config_t *config, const char *url)
 static void make_gpio_rule(automation_config_t *config, int pin, rule_gpio_profile_t profile)
 {
     config->rules[0].when.source = RULE_SOURCE_GPIO_DIGITAL;
-    (void)snprintf(config->rules[0].when.source_key, RULE_SOURCE_KEY_MAX, "gpio.digital.0");
+    (void)snprintf(config->rules[0].when.source_key, RULE_SOURCE_KEY_MAX, "gpio.digital.%d", pin);
+    config->rules[0].when.threshold = rule_value_bool(true);
+    config->rules[0].when.comparator = RULE_COMPARATOR_EQ;
     config->rules[0].when.gpio.pin = pin;
     config->rules[0].when.gpio.profile = profile;
     config->rules[0].when.gpio.debounce_ms = 20;
@@ -197,6 +199,18 @@ static void test_gpio_profile_support_direct(void)
 
     gpio.profile = RULE_GPIO_PROFILE_DIGITAL_HIGH_LOW;
     ASSERT_TRUE(capability_gpio_source_profile_validate(RULE_SOURCE_GPIO_DIGITAL, &gpio, error, sizeof(error)));
+
+    for (int pin = 0; pin <= 48; ++pin) {
+        gpio.pin = pin;
+        ASSERT_EQ(pin >= 4 && pin <= 10,
+                  capability_gpio_source_profile_validate(RULE_SOURCE_GPIO_DIGITAL, &gpio, error, sizeof(error)));
+    }
+
+    automation_config_t config = valid_config();
+    config.rules[0].when.source = RULE_SOURCE_KEY1_SHORT;
+    config.rules[0].when.threshold = rule_value_i32(1);
+    config.rules[0].when.comparator = RULE_COMPARATOR_EQ;
+    ASSERT_FALSE(automation_config_validate(&config, error, sizeof(error)));
 }
 
 static void test_capability_json_excludes_disabled_actions(void)

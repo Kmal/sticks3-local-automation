@@ -62,6 +62,7 @@ typedef struct {
 
 typedef struct {
     uint8_t rule_index;
+    uint32_t rule_id;
     bool loaded;
     bool enabled;
     rule_source_t trigger_source;

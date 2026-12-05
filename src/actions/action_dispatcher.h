@@ -22,6 +22,7 @@ typedef enum {
     ACTION_RESULT_QUEUE_FULL,
     ACTION_RESULT_UNSUPPORTED,
     ACTION_RESULT_INVALID_ARG,
+    ACTION_RESULT_BLE_MTU_TOO_SMALL,
 } action_result_code_t;
 
 typedef struct {

@@ -3,6 +3,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef ESP_PLATFORM
+#include "esp_random.h"
+#endif
+
 
 static bool runtime_build_gpio_triggers(const automation_config_t *config, trigger_gpio_t *out, size_t *out_count)
 {
@@ -64,6 +68,11 @@ bool rule_runtime_init(rule_runtime_t *runtime, const automation_config_t *confi
         return false;
     }
     memset(runtime, 0, sizeof(*runtime));
+    atomic_init(&runtime->hardware_busy, false);
+#ifdef ESP_PLATFORM
+    runtime->config_revision = esp_random();
+#endif
+    if (runtime->config_revision == 0) runtime->config_revision = 1;
     automation_config_t *defaults = NULL;
     if (config == NULL) {
         defaults = malloc(sizeof(*defaults));
@@ -106,6 +115,10 @@ bool rule_runtime_replace_config_with_commit(rule_runtime_t *runtime, const auto
     const hardware_fact_service_config_t old = runtime->hardware_facts.config;
     const bool hardware_changed = old.enable_battery != hw_cfg.enable_battery || old.enable_usb_power != hw_cfg.enable_usb_power ||
         old.enable_bmi270 != hw_cfg.enable_bmi270 || old.enable_adc != hw_cfg.enable_adc || old.adc_gpio_mask != hw_cfg.adc_gpio_mask;
+    /* If a sensor transaction is in progress, reject and let the caller retry
+     * without making rule input wait for an I2C timeout. */
+    if (hardware_changed && atomic_exchange(&runtime->hardware_busy, true)) return false;
+
     /* Release ADC pin ownership before setting up newly selected GPIO inputs. */
     if (hardware_changed) hardware_fact_service_deinit(&runtime->hardware_facts);
     for (size_t i = 0; i < runtime->gpio_trigger_count; ++i) trigger_gpio_deinit(&runtime->gpio_triggers[i]);
@@ -114,14 +127,20 @@ bool rule_runtime_replace_config_with_commit(rule_runtime_t *runtime, const auto
     const bool prepared = runtime_build_gpio_triggers(config, triggers, &count);
     if (!prepared || (commit != NULL && !commit(config, ctx))) {
         for (size_t i = 0; i < count; ++i) trigger_gpio_deinit(&triggers[i]);
-        if (hardware_changed) (void)hardware_fact_service_init(&runtime->hardware_facts, &runtime->trigger_adapter, &old);
-        (void)runtime_apply_gpio_triggers(runtime, &runtime->engine.config);
+        if (hardware_changed) {
+            (void)hardware_fact_service_init(&runtime->hardware_facts, &runtime->trigger_adapter, &old);
+            atomic_store(&runtime->hardware_busy, false);
+        }
+        if (!runtime_apply_gpio_triggers(runtime, &runtime->engine.config))
+            runtime->gpio_trigger_count = 0;
         return false;
     }
     if (hardware_changed) {
         (void)hardware_fact_service_init(&runtime->hardware_facts, &runtime->trigger_adapter, &hw_cfg);
+        atomic_store(&runtime->hardware_busy, false);
     }
     if (!rule_engine_replace_config(&runtime->engine, config)) return false;
+    if (++runtime->config_revision == 0) runtime->config_revision = 1;
     memset(runtime->gpio_triggers, 0, sizeof(runtime->gpio_triggers));
     if (count > 0) {
         memcpy(runtime->gpio_triggers, triggers, count * sizeof(triggers[0]));
@@ -234,6 +253,24 @@ size_t rule_runtime_poll_gpio(rule_runtime_t *runtime, uint32_t uptime_ms)
     return emitted;
 }
 
+
+static bool collect_hardware_fact(const trigger_fact_t *fact, void *ctx)
+{
+    rule_hardware_samples_t *samples = ctx;
+    if (samples->count == RULE_HARDWARE_FACTS_MAX) return false;
+    samples->facts[samples->count++] = *fact;
+    return true;
+}
+
+void rule_runtime_collect_hardware(rule_runtime_t *runtime, uint32_t uptime_ms, rule_hardware_samples_t *samples)
+{
+    samples->count = 0;
+    if (atomic_exchange(&runtime->hardware_busy, true)) return;
+    trigger_adapter_t collector;
+    trigger_adapter_init(&collector, collect_hardware_fact, samples);
+    (void)hardware_fact_service_poll_to(&runtime->hardware_facts, &collector, uptime_ms);
+    atomic_store(&runtime->hardware_busy, false);
+}
 
 size_t rule_runtime_poll_hardware(rule_runtime_t *runtime, uint32_t uptime_ms)
 {

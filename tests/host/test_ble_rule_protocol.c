@@ -15,6 +15,8 @@ _Static_assert(offsetof(ble_rule_event_packet_t, rule_name) == 32, "bad rule nam
 
 int main(void)
 {
+    if (ble_rule_event_fits_mtu(23) || ble_rule_event_fits_mtu(54) ||
+        !ble_rule_event_fits_mtu(55) || !ble_rule_event_fits_mtu(247)) return 1;
     puts("ble_rule_protocol tests passed");
     return 0;
 }

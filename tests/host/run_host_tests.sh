@@ -21,6 +21,7 @@ python3 "${ROOT}/tests/tools/test_build_webui.py"
 node "${ROOT}/tests/web/test_webui.js"
 python3 "${ROOT}/tests/tools/test_web_auth_input.py"
 python3 "${ROOT}/tests/tools/test_app_runtime_startup.py"
+python3 "${ROOT}/tests/tools/test_wifi_policy.py"
 python3 "${ROOT}/tests/tools/test_app_config_transaction.py"
 compile() {
   local output="$1"

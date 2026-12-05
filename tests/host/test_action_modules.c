@@ -102,7 +102,7 @@ static void test_speaker_tone_action_validation_and_playback(void)
     ASSERT_EQ(1, fake.deinit_calls);
     ASSERT_EQ(1, fake.amp_enable_calls);
     ASSERT_EQ(1, fake.amp_disable_calls);
-    ASSERT_TRUE(fake.bytes_written >= 1600u * sizeof(int32_t));
+    ASSERT_TRUE(fake.bytes_written == (1600u + 64u) * sizeof(int16_t));
 }
 
 static void test_ir_and_hat_are_bounded_or_disabled(void)

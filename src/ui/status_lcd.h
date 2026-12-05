@@ -13,7 +13,7 @@ extern "C" {
 
 typedef void (*status_lcd_render_cb_t)(void *ctx);
 
-esp_err_t status_lcd_init(status_lcd_render_cb_t render_cb, void *ctx);
+esp_err_t status_lcd_init(status_lcd_render_cb_t render_cb, status_lcd_render_cb_t displayed_cb, void *ctx);
 bool status_lcd_is_ready(void);
 void status_lcd_fill_rect(int x, int y, int w, int h, uint16_t color);
 display_text_result_t status_lcd_text_put_box(
