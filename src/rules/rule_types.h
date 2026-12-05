@@ -131,7 +131,14 @@ typedef struct {
     rule_value_t value;
     uint32_t uptime_ms;
     uint32_t sequence;
+    rule_gpio_config_t gpio; /* Qualification of a GPIO fact. */
 } trigger_fact_t;
+
+static inline bool rule_gpio_config_equal(const rule_gpio_config_t *left, const rule_gpio_config_t *right)
+{
+    return left->pin == right->pin && left->profile == right->profile &&
+           left->active_low == right->active_low && left->debounce_ms == right->debounce_ms;
+}
 
 typedef struct {
     rule_source_t source;

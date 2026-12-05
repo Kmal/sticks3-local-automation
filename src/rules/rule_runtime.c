@@ -21,10 +21,7 @@ static bool runtime_build_gpio_triggers(const automation_config_t *config, trigg
         }
         bool duplicate = false;
         for (size_t j = 0; j < count; ++j) {
-            duplicate |= out[j].source == rule->when.source && out[j].config.pin == rule->when.gpio.pin &&
-                         out[j].config.profile == rule->when.gpio.profile &&
-                         out[j].config.active_low == rule->when.gpio.active_low &&
-                         out[j].config.debounce_ms == rule->when.gpio.debounce_ms;
+            duplicate |= out[j].source == rule->when.source && rule_gpio_config_equal(&out[j].config, &rule->when.gpio);
         }
         if (duplicate) continue;
         if (count >= RULE_MAX_RULES || !trigger_gpio_init(&out[count], rule->when.source, &rule->when.gpio)) {

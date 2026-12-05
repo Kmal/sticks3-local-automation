@@ -14,7 +14,6 @@
 
 #define SPEAKER_SAMPLE_RATE_HZ BOARD_I2S_SAMPLE_RATE
 #define SPEAKER_PCM_CHUNK_FRAMES 128u
-#define SPEAKER_SILENCE_FRAMES 64u
 #define SPEAKER_DEFAULT_TIMEOUT_MS 100u
 #define SPEAKER_FULL_SCALE_Q15 32767
 
@@ -75,12 +74,12 @@ static size_t speaker_fill_tone_frames(int16_t *frames, size_t max_frames, speak
     return count;
 }
 
-static esp_err_t speaker_write_all(const action_speaker_ops_t *ops, const void *src, size_t size, uint32_t timeout_ms)
+static esp_err_t speaker_write_all(const action_speaker_ops_t *ops, const int16_t *src, size_t samples, uint32_t timeout_ms)
 {
     size_t total = 0;
-    while (total < size) {
+    while (total < samples) {
         size_t written = 0;
-        esp_err_t err = ops->write_pcm((const uint8_t *)src + total, size - total, &written, timeout_ms, ops->ctx);
+        esp_err_t err = ops->write_pcm(src + total, samples - total, &written, timeout_ms, ops->ctx);
         if (err != ESP_OK) {
             return err;
         }
@@ -95,7 +94,7 @@ static esp_err_t speaker_write_all(const action_speaker_ops_t *ops, const void *
 esp_err_t action_speaker_play_tone_with_ops(const action_speaker_config_t *config, const action_speaker_ops_t *ops)
 {
     if (!action_speaker_validate(config) || ops == NULL || ops->audio_init_playback == NULL ||
-        ops->speaker_amp_set == NULL || ops->write_pcm == NULL) {
+        ops->speaker_amp_set == NULL || ops->write_pcm == NULL || ops->drain_pcm == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -123,25 +122,19 @@ esp_err_t action_speaker_play_tone_with_ops(const action_speaker_config_t *confi
     };
     int16_t frames[SPEAKER_PCM_CHUNK_FRAMES];
     size_t remaining = ((size_t)config->duration_ms * SPEAKER_SAMPLE_RATE_HZ) / 1000u;
-    if (remaining == 0) {
-        remaining = 1;
-    }
 
     while (remaining > 0) {
         const size_t count = speaker_fill_tone_frames(frames, SPEAKER_PCM_CHUNK_FRAMES, &osc, remaining);
-        err = speaker_write_all(ops, frames, count * sizeof(frames[0]), config->timeout_ms);
+        err = speaker_write_all(ops, frames, count, config->timeout_ms);
         if (err != ESP_OK) {
-            (void)ops->speaker_amp_set(false, ops->ctx);
-            if (ops->audio_deinit != NULL) {
-                (void)ops->audio_deinit(ops->ctx);
-            }
-            return err;
+            break;
         }
         remaining -= count;
     }
 
-    memset(frames, 0, sizeof(frames));
-    err = speaker_write_all(ops, frames, SPEAKER_SILENCE_FRAMES * sizeof(frames[0]), config->timeout_ms);
+    if (err == ESP_OK) {
+        err = ops->drain_pcm(config->timeout_ms, ops->ctx);
+    }
     esp_err_t amp_err = ops->speaker_amp_set(false, ops->ctx);
     esp_err_t deinit_err = ESP_OK;
     if (ops->audio_deinit != NULL) {
@@ -174,10 +167,16 @@ static esp_err_t real_speaker_amp_set(bool enable, void *ctx)
     return board_speaker_amp_set(BOARD_I2C_PORT, enable);
 }
 
-static esp_err_t real_write_pcm(const void *src, size_t size, size_t *bytes_written, uint32_t timeout_ms, void *ctx)
+static esp_err_t real_write_pcm(const int16_t *src, size_t samples, size_t *samples_written, uint32_t timeout_ms, void *ctx)
 {
     (void)ctx;
-    return board_i2s_write(src, size, bytes_written, timeout_ms);
+    return board_i2s_write_mono_i16(src, samples, samples_written, timeout_ms);
+}
+
+static esp_err_t real_drain_pcm(uint32_t timeout_ms, void *ctx)
+{
+    (void)ctx;
+    return board_i2s_drain_tx(timeout_ms);
 }
 
 static void real_delay_ms(uint32_t ms, void *ctx)
@@ -195,6 +194,7 @@ bool action_speaker_play_tone(const action_speaker_config_t *config)
         .audio_deinit = real_audio_deinit,
         .speaker_amp_set = real_speaker_amp_set,
         .write_pcm = real_write_pcm,
+        .drain_pcm = real_drain_pcm,
         .delay_ms = real_delay_ms,
         .ctx = NULL,
     };

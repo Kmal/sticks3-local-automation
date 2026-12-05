@@ -369,8 +369,11 @@ void ui_render_screen(const ui_runtime_t *ui, const ui_screen_def_t *screen)
     ui_render_clear();
     ui_render_status_bar(&ui->status_bar);
     if (!ui->menu_active) {
-        ui_render_title("Automations ready");
-        ui_render_bottom_hints("Hold KEY1 for menu");
+        ui_render_title("Automation");
+        ui_text_put_line(DISPLAY_TEXT_REGION_BODY_ROW_0, UI_LEFT_PAD, UI_BODY_Y,
+                         UI_LCD_W - UI_LEFT_PAD - UI_RIGHT_PAD, "KEY1 / KEY2 triggers",
+                         UI_COLOR_TEXT, DISPLAY_TEXT_FIT_WRAP);
+        ui_render_bottom_hints("Hold KEY1 for Main");
         return;
     }
     ui_render_title(screen != NULL ? screen->title : "Main");
@@ -421,7 +424,8 @@ void ui_render_screen(const ui_runtime_t *ui, const ui_screen_def_t *screen)
         ui_render_menu(ui, screen);
         break;
     }
-    ui_render_bottom_hints("K1 SEL K2 NEXT 2x PREV HOLD BACK");
+    ui_render_bottom_hints(screen->id == UI_SCREEN_MAIN ? "K1 SEL K2 NEXT 2x PREV HOLD IDLE" :
+                                                        "K1 SEL K2 NEXT 2x PREV HOLD BACK");
 }
 
 

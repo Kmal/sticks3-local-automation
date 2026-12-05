@@ -175,6 +175,7 @@ size_t rule_engine_process_fact_to_sink(rule_engine_t *engine, const trigger_fac
     for (size_t i = 0; i < engine->config.rule_count; ++i) {
         const automation_rule_t *rule = &engine->config.rules[i];
         if (!rule->enabled || rule->when.source != fact->source || !source_key_matches(rule->when.source_key, fact->source_key)) continue;
+        if (rule_source_is_gpio(fact->source) && !rule_gpio_config_equal(&rule->when.gpio, &fact->gpio)) continue;
         const uint32_t max_gap = sample_max_gap_ms(fact->source);
         if (max_gap != 0 && engine->state[i].has_last_fact &&
             (uint32_t)(fact->uptime_ms - engine->state[i].last_fact_ms) > max_gap)

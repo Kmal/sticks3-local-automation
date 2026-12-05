@@ -13,11 +13,12 @@
 
 static const char *TAG = "BOARD_I2S";
 
+#define BOARD_I2S_DMA_DESCRIPTOR_COUNT 6u
+
 static i2s_chan_handle_t s_rx_handle;
 static i2s_chan_handle_t s_tx_handle;
 static board_audio_profile_t s_active_profile;
 static bool s_i2s_ready;
-
 
 static void board_i2s_cleanup_partial(bool rx_enabled, bool tx_enabled)
 {
@@ -66,6 +67,8 @@ esp_err_t board_i2s_init_profile(board_audio_profile_t profile)
 
     const board_audio_clock_profile_t *clock = board_audio_clock_get_profile();
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(BOARD_I2S_PORT, I2S_ROLE_MASTER);
+    chan_cfg.dma_desc_num = BOARD_I2S_DMA_DESCRIPTOR_COUNT;
+    chan_cfg.auto_clear_after_cb = true;
     i2s_chan_handle_t *tx_out = (profile == BOARD_AUDIO_PROFILE_CAPTURE_ONLY) ? NULL : &s_tx_handle;
     i2s_chan_handle_t *rx_out = (profile == BOARD_AUDIO_PROFILE_PLAYBACK_ONLY) ? NULL : &s_rx_handle;
     esp_err_t err = i2s_new_channel(&chan_cfg, tx_out, rx_out);
@@ -159,34 +162,76 @@ esp_err_t board_i2s_deinit(void)
     return ESP_OK;
 }
 
-esp_err_t board_i2s_read(void *dest, size_t size, size_t *bytes_read, uint32_t timeout_ms)
+esp_err_t board_i2s_read_mono_i16(int16_t *dest, size_t max_samples, size_t *samples_read, uint32_t timeout_ms)
 {
+    if (samples_read == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *samples_read = 0;
+    if (dest == NULL || max_samples == 0 || max_samples > SIZE_MAX / sizeof(*dest)) {
+        return ESP_ERR_INVALID_ARG;
+    }
     if (!s_i2s_ready || s_rx_handle == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
-    return i2s_channel_read(s_rx_handle, dest, size, bytes_read, timeout_ms);
-}
 
-
-esp_err_t board_i2s_read_mono_i16(int16_t *dest, size_t max_samples, size_t *samples_read, uint32_t timeout_ms)
-{
-    if (samples_read == NULL) return ESP_ERR_INVALID_ARG;
-    *samples_read = 0;
-    if (dest == NULL || max_samples == 0 || max_samples > SIZE_MAX / sizeof(*dest))
-        return ESP_ERR_INVALID_ARG;
-
-    /* DMA packs 16-bit samples even though the wire uses 32-bit slots. */
     size_t bytes_read = 0;
-    const esp_err_t err = board_i2s_read(dest, max_samples * sizeof(*dest), &bytes_read, timeout_ms);
-    if (err != ESP_OK && err != ESP_ERR_TIMEOUT) return err;
+    esp_err_t err = i2s_channel_read(s_rx_handle, dest, max_samples * sizeof(*dest), &bytes_read, timeout_ms);
+    if (err != ESP_OK && err != ESP_ERR_TIMEOUT) {
+        return err;
+    }
     *samples_read = bytes_read / sizeof(*dest);
     return *samples_read > 0 ? ESP_OK : ESP_ERR_TIMEOUT;
 }
 
-esp_err_t board_i2s_write(const void *src, size_t size, size_t *bytes_written, uint32_t timeout_ms)
+esp_err_t board_i2s_write_mono_i16(const int16_t *src, size_t samples, size_t *samples_written, uint32_t timeout_ms)
+{
+    if (samples_written == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *samples_written = 0;
+    if (src == NULL || samples == 0 || samples > SIZE_MAX / sizeof(*src)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_i2s_ready || s_tx_handle == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    size_t bytes_written = 0;
+    esp_err_t err = i2s_channel_write(s_tx_handle, src, samples * sizeof(*src), &bytes_written, timeout_ms);
+    *samples_written = bytes_written / sizeof(*src);
+    return err;
+}
+
+esp_err_t board_i2s_drain_tx(uint32_t timeout_ms)
 {
     if (!s_i2s_ready || s_tx_handle == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
-    return i2s_channel_write(s_tx_handle, src, size, bytes_written, timeout_ms);
+    i2s_chan_info_t info;
+    esp_err_t err = i2s_channel_get_info(s_tx_handle, &info);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (info.total_dma_buf_size == 0) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    static const int16_t silence[128];
+    const size_t silence_samples = sizeof(silence) / sizeof(silence[0]);
+    const size_t ring_samples = info.total_dma_buf_size / sizeof(silence[0]);
+    /* Refill the whole ring, then advance another descriptor for the TX FIFO. */
+    size_t remaining = ring_samples + ring_samples / BOARD_I2S_DMA_DESCRIPTOR_COUNT;
+    while (remaining > 0) {
+        const size_t chunk = remaining < silence_samples ? remaining : silence_samples;
+        size_t written = 0;
+        err = board_i2s_write_mono_i16(silence, chunk, &written, timeout_ms);
+        if (err != ESP_OK) {
+            return err;
+        }
+        if (written == 0) {
+            return ESP_ERR_TIMEOUT;
+        }
+        remaining -= written;
+    }
+    return ESP_OK;
 }

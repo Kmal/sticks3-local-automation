@@ -153,6 +153,7 @@ static void test_rejected_pulse_does_not_retry_on_tick(void)
         rule_engine_t engine;
         ASSERT_TRUE(rule_engine_init(&engine, &config));
         trigger_fact_t press = {.source = pulses[i], .value = rule_value_bool(true), .uptime_ms = 100};
+        press.gpio = config.rules[0].when.gpio;
         snprintf(press.source_key, RULE_SOURCE_KEY_MAX, "%s", config.rules[0].when.source_key);
         s_accept_batch = false;
         ASSERT_EQ(0, rule_engine_process_fact_to_sink(&engine, &press, accept_batch, NULL));

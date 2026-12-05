@@ -104,9 +104,7 @@ static void uac_service_speaker_task(void *ctx)
         (void)uac_audio_buffer_read_or_silence(&svc->speaker_buffer, (uint8_t *)samples, sizeof(samples));
         size_t samples_written = 0;
         if (svc->simultaneous_owner) {
-            size_t bytes_written = 0;
-            (void)board_i2s_write(samples, sizeof(samples), &bytes_written, 20);
-            samples_written = bytes_written / sizeof(samples[0]);
+            (void)board_i2s_write_mono_i16(samples, sizeof(samples) / sizeof(samples[0]), &samples_written, 20);
         } else {
             (void)uac_speaker_sink_write_i16(samples, sizeof(samples) / sizeof(samples[0]), &samples_written, 20);
         }

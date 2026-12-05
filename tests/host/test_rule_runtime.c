@@ -427,6 +427,53 @@ static void test_repeated_gpio_edges(void)
     ASSERT_EQ(2, calls);
 }
 
+static void test_same_pin_qualifiers_only_route_to_matching_rules(void)
+{
+    automation_config_t config = gpio_runtime_config();
+    config.rules[0].when.source = RULE_SOURCE_GPIO_EDGE;
+    config.rules[0].when.gpio.profile = RULE_GPIO_PROFILE_RISING_EDGE;
+    config.rules[0].when.gpio.debounce_ms = 20;
+    snprintf(config.rules[0].when.source_key, RULE_SOURCE_KEY_MAX, "gpio.edge.4");
+    config.rule_count = 4;
+    for (size_t i = 1; i < config.rule_count; ++i) {
+        config.rules[i] = config.rules[0];
+        config.rules[i].id += (uint32_t)i;
+    }
+    config.rules[1].when.gpio.debounce_ms = 200;
+    config.rules[2].when.gpio.profile = RULE_GPIO_PROFILE_FALLING_EDGE;
+    config.rules[2].when.threshold = rule_value_bool(false);
+
+    rule_runtime_t runtime;
+    ASSERT_TRUE(rule_runtime_init(&runtime, &config));
+    ASSERT_EQ(3, runtime.gpio_trigger_count);
+    (void)rule_runtime_poll_gpio(&runtime, 0);
+    for (size_t i = 0; i < runtime.gpio_trigger_count; ++i) {
+        trigger_gpio_set_host_level(&runtime.gpio_triggers[i], true);
+    }
+    (void)rule_runtime_poll_gpio(&runtime, 20);
+    (void)rule_runtime_poll_gpio(&runtime, 40);
+    ASSERT_EQ(1, runtime.engine.state[0].fire_count);
+    ASSERT_EQ(0, runtime.engine.state[1].fire_count);
+    ASSERT_EQ(0, runtime.engine.state[2].fire_count);
+    ASSERT_EQ(1, runtime.engine.state[3].fire_count);
+    (void)rule_runtime_poll_gpio(&runtime, 220);
+    ASSERT_EQ(1, runtime.engine.state[1].fire_count);
+    ASSERT_EQ(0, runtime.engine.state[2].fire_count);
+
+    for (size_t i = 0; i < runtime.gpio_trigger_count; ++i) {
+        trigger_gpio_set_host_level(&runtime.gpio_triggers[i], false);
+    }
+    (void)rule_runtime_poll_gpio(&runtime, 240);
+    (void)rule_runtime_poll_gpio(&runtime, 260);
+    ASSERT_EQ(1, runtime.engine.state[0].fire_count);
+    ASSERT_EQ(1, runtime.engine.state[1].fire_count);
+    ASSERT_EQ(1, runtime.engine.state[2].fire_count);
+    ASSERT_EQ(1, runtime.engine.state[3].fire_count);
+    ASSERT_EQ(40, runtime.engine.state[0].last_fact_ms);
+    ASSERT_EQ(220, runtime.engine.state[1].last_fact_ms);
+    ASSERT_EQ(260, runtime.engine.state[2].last_fact_ms);
+}
+
 static void test_adc_demand_and_pin_conflict(void)
 {
     automation_config_t config = hardware_runtime_config(RULE_SOURCE_ADC_VOLTAGE_MV, "grove.g9", RULE_COMPARATOR_GT, rule_value_i32(1000));
@@ -596,6 +643,7 @@ int main(void)
     test_state_sustain_without_second_fact();
     test_adc_demand_and_pin_conflict();
     test_repeated_gpio_edges();
+    test_same_pin_qualifiers_only_route_to_matching_rules();
     test_gpio_initial_high_sustain();
     test_runtime_button_to_action_result();
     test_runtime_gpio_poll_to_action_result();

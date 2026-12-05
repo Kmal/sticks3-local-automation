@@ -40,9 +40,9 @@ The code-derived capability overlay is grouped by how the rule runtime uses each
 
 | Trigger/source | Current status | Code-derived note |
 | --- | --- | --- |
-| Button triggers | ✅ Implemented/wired | KEY1/KEY2 short events emit automation facts. |
+| Button triggers | ✅ Implemented/wired | Hold KEY2 at Main to enter the automation view. KEY1 and KEY2 short presses emit automation facts there. |
 | BLE/Wi-Fi state triggers | ✅ Implemented/wired | Background tasks emit `ble.connected` and `wifi.connected` facts on state changes. |
-| GPIO digital/edge triggers | ✅ Implemented/wired | Enabled rules create validated GPIO triggers and the runtime polls them every 20 ms. |
+| GPIO digital/edge triggers | ✅ Implemented/wired | Enabled rules create validated GPIO triggers and the runtime polls them every 20 ms. Rules sharing a pin keep their profile and debounce settings independent. |
 | Sound-level triggers | ✅ Implemented/default available | `CONFIG_APP_SOUND_LEVEL_TRIGGERS=y` is enabled in the project defaults and links the audio sources. Runtime capture starts only while shared demand is active: enabled `sound.*` automation rules or Web UI telemetry. The capture service computes metrics and feeds `sound.rms_dbfs`, `sound.peak_dbfs`, and `sound.clipped` facts into the rule runtime. |
 | HAT sources | ⛔ Not implemented / fail-closed | Capabilities report HAT sources disabled and the HAT probe returns unsupported. |
 | GPIO pulse/frequency sources | ⛔ Not implemented | Profiles are reported disabled and source support is false. |
@@ -222,7 +222,7 @@ LCD flow uses the onboard buttons when the menu is open:
 | KEY1 short | Select the highlighted item or scanned Wi-Fi network. |
 | KEY2 short | Move to the next menu item or next scanned Wi-Fi network. |
 | KEY2 double | Move to the previous menu item or previous scanned Wi-Fi network. |
-| KEY2 long | Back. |
+| KEY2 long | Back. At `Main`, switch to the automation view. |
 | KEY1 long from the idle status view | Open `Main`. |
 
 KEY2 double-click allows up to 500 ms between the two debounced releases. A single click is dispatched after this window expires, adding about half a second before moving next.

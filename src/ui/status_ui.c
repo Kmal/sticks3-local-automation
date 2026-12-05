@@ -1483,6 +1483,14 @@ bool status_ui_keyboard_read_line(const char *title, const char *initial, char *
 
 esp_err_t status_ui_init(const status_ui_button_handlers_t *handlers)
 {
+    ui_runtime_init(&s_ui);
+
+    if (handlers != NULL) {
+        s_handlers = *handlers;
+    } else {
+        memset(&s_handlers, 0, sizeof(s_handlers));
+    }
+
 #if CONFIG_APP_STATUS_UI_LCD
     if (s_virtual_keyboard_queue == NULL) {
         s_virtual_keyboard_queue = xQueueCreate(8, sizeof(status_ui_input_t));
@@ -1509,14 +1517,6 @@ esp_err_t status_ui_init(const status_ui_button_handlers_t *handlers)
         }
     }
 #endif
-
-    ui_runtime_init(&s_ui);
-
-    if (handlers != NULL) {
-        memcpy(&s_handlers, handlers, sizeof(s_handlers));
-    } else {
-        memset(&s_handlers, 0, sizeof(s_handlers));
-    }
 
     uint64_t pin_mask = (1ULL << BOARD_BUTTON_KEY1_GPIO) |
                         (1ULL << BOARD_BUTTON_KEY2_GPIO);
@@ -1547,7 +1547,7 @@ esp_err_t status_ui_init(const status_ui_button_handlers_t *handlers)
 #if CONFIG_APP_STATUS_UI_LCD
     err = status_lcd_init(status_ui_render_lcd, status_ui_lcd_displayed, NULL);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "LCD debug UI disabled: %s", esp_err_to_name(err));
+        ESP_LOGW(TAG, "LCD unavailable, buttons in automation mode: %s", esp_err_to_name(err));
         portENTER_CRITICAL(&s_state_mux);
         s_ui.menu_active = false;
         portEXIT_CRITICAL(&s_state_mux);

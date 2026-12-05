@@ -2,7 +2,7 @@
 
 Only GPIO11 (`KEY1`) and GPIO12 (`KEY2`) are treated as StickS3 user keys. GPIO35, GPIO37, and GPIO39 are not used as status buttons. GPIO39 is documented as LCD MOSI and must not be configured as a button.
 
-The current firmware polls the two documented keys, logs their presses, displays per-key press counters on the optional LCD dashboard, and emits normalized automation facts. In the status UI, physical button gestures are first mapped to the global input contract (`STATUS_UI_INPUT_SELECT`, `STATUS_UI_INPUT_NEXT`, `STATUS_UI_INPUT_PREV`, and `STATUS_UI_INPUT_BACK`) before the focused UI layer routes them to the keyboard, Wi-Fi scan list, active menu, or idle callback path. In the menu, KEY1 short selects, KEY2 short moves next, KEY2 double moves previous, KEY2 long goes back, and KEY1 long from the idle status view opens `Main`. Product actions that require more than the two documented keys remain transport/UX decisions.
+The firmware polls the two documented keys, logs presses, and emits normalized automation facts. The focused UI layer routes gestures to the keyboard, Wi-Fi scan list, active menu, or automation view. In the menu, KEY1 short selects, KEY2 short moves next, KEY2 double moves previous, and KEY2 long goes back. Holding KEY2 at `Main` opens the automation view, where short presses emit rule facts. Holding KEY1 there reopens `Main`.
 
 KEY2 double-click allows up to 500 ms between the two debounced releases. A single click is dispatched after this window expires. The long-press threshold is 600 ms and debounce is 50 ms.
 
