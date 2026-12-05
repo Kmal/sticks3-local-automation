@@ -23,7 +23,7 @@ This inventory is generated from direct source inspection of `src/**/*.c`, `src/
 | `board_audio_clock.c` | default via sound/speaker config | yes | 16 kHz/12.288 MHz/1.024 MHz audio clock profile helper linked by sound-level trigger or speaker-action builds. |
 | `board_audio_power.c` | default via sound/speaker config | yes | M5PM1 L3B audio rail enable wrapper and PYG3 speaker-amplifier control linked by audio trigger or speaker-action builds while preserving LCD M5PM1 behavior. |
 | `board_i2c.c` | default | no | ESP-IDF shared I2C bus initializer used by LCD/status UI paths and available to board helpers. |
-| `board_i2s.c` | default via sound/speaker config | yes | Capture-only/playback-only I2S driver source linked by sound-level trigger or speaker-action builds; includes 32-bit-slot mono `int16_t` decode helper and pin-configuration coverage. |
+| `board_i2s.c` | default via sound/speaker config | yes | Configures 32-bit wire slots with packed 16-bit mono DMA in capture, playback, and combined profiles. The tone path drains TX before disabling playback. |
 | `button_state.c` | default | yes | Active-low KEY1/KEY2 debouncing and event classification for status UI and automation facts. |
 | `capability_registry.c` | default | yes | Central capability gate for supported/disabled sources/actions and safe GPIO profile validation. |
 | `display_text.c` | default | yes | LCD text measuring, sanitizing, wrapping/marquee, collision, and glyph rendering support. |

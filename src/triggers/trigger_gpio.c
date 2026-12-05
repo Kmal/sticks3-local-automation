@@ -119,6 +119,7 @@ size_t trigger_gpio_poll(trigger_gpio_t *gpio, trigger_adapter_t *adapter, uint3
     fact.source = gpio->source;
     const char *prefix = gpio->source == RULE_SOURCE_GPIO_EDGE ? "gpio.edge" : "gpio.digital";
     (void)snprintf(fact.source_key, sizeof(fact.source_key), "%s.%d", prefix, gpio->config.pin);
+    fact.gpio = gpio->config;
     fact.value = rule_value_bool(level);
     fact.uptime_ms = uptime_ms;
     return trigger_emit_fact(adapter, &fact) ? 1u : 0u;

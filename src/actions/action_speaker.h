@@ -27,7 +27,8 @@ typedef struct {
     esp_err_t (*audio_init_playback)(void *ctx);
     esp_err_t (*audio_deinit)(void *ctx);
     esp_err_t (*speaker_amp_set)(bool enable, void *ctx);
-    esp_err_t (*write_pcm)(const void *src, size_t size, size_t *bytes_written, uint32_t timeout_ms, void *ctx);
+    esp_err_t (*write_pcm)(const int16_t *src, size_t samples, size_t *samples_written, uint32_t timeout_ms, void *ctx);
+    esp_err_t (*drain_pcm)(uint32_t timeout_ms, void *ctx);
     void (*delay_ms)(uint32_t ms, void *ctx);
     void *ctx;
 } action_speaker_ops_t;

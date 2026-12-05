@@ -27,12 +27,7 @@ static esp_err_t real_init_playback(void *ctx)
 static esp_err_t real_write_i16(const int16_t *src, size_t samples, size_t *samples_written, uint32_t timeout_ms, void *ctx)
 {
     (void)ctx;
-    size_t bytes_written = 0;
-    esp_err_t err = board_i2s_write(src, samples * sizeof(int16_t), &bytes_written, timeout_ms);
-    if (samples_written != NULL) {
-        *samples_written = bytes_written / sizeof(int16_t);
-    }
-    return err;
+    return board_i2s_write_mono_i16(src, samples, samples_written, timeout_ms);
 }
 
 static esp_err_t real_set_volume_percent(uint8_t volume_percent, void *ctx)

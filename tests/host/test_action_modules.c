@@ -31,7 +31,9 @@ typedef struct {
     int deinit_calls;
     int amp_enable_calls;
     int amp_disable_calls;
-    size_t bytes_written;
+    size_t samples_written;
+    unsigned drain_calls;
+    esp_err_t drain_result;
 } fake_speaker_ctx_t;
 
 static esp_err_t fake_speaker_init(void *ctx)
@@ -44,6 +46,7 @@ static esp_err_t fake_speaker_init(void *ctx)
 static esp_err_t fake_speaker_deinit(void *ctx)
 {
     fake_speaker_ctx_t *fake = (fake_speaker_ctx_t *)ctx;
+    ASSERT_EQ(1, fake->amp_disable_calls);
     fake->deinit_calls++;
     return ESP_OK;
 }
@@ -59,30 +62,45 @@ static esp_err_t fake_speaker_amp_set(bool enable, void *ctx)
     return ESP_OK;
 }
 
-static esp_err_t fake_speaker_write(const void *src, size_t size, size_t *bytes_written, uint32_t timeout_ms, void *ctx)
+static esp_err_t fake_speaker_write(const int16_t *src, size_t samples, size_t *samples_written, uint32_t timeout_ms, void *ctx)
 {
-    (void)src;
     (void)timeout_ms;
     fake_speaker_ctx_t *fake = (fake_speaker_ctx_t *)ctx;
-    fake->bytes_written += size;
-    if (bytes_written != NULL) {
-        *bytes_written = size;
+    ASSERT_EQ(1, fake->amp_enable_calls);
+    ASSERT_EQ(0, fake->amp_disable_calls);
+    const size_t written = samples < 17 ? samples : 17;
+    for (size_t i = 0; i < written; ++i) {
+        const int16_t expected = (fake->samples_written + i) % 16u < 8u ? -16383 : 16383;
+        ASSERT_EQ(expected, src[i]);
     }
+    fake->samples_written += written;
+    *samples_written = written;
     return ESP_OK;
+}
+
+static esp_err_t fake_speaker_drain(uint32_t timeout_ms, void *ctx)
+{
+    (void)timeout_ms;
+    fake_speaker_ctx_t *fake = (fake_speaker_ctx_t *)ctx;
+    ASSERT_EQ(1600, fake->samples_written);
+    ASSERT_EQ(1, fake->amp_enable_calls);
+    ASSERT_EQ(0, fake->amp_disable_calls);
+    fake->drain_calls++;
+    return fake->drain_result;
 }
 
 static void test_speaker_tone_action_validation_and_playback(void)
 {
     rule_action_t action = {
         .type = RULE_ACTION_SPEAKER_TONE,
-        .speaker_frequency_hz = 7000,
+        .speaker_frequency_hz = 1000,
         .speaker_duration_ms = 100,
         .speaker_volume_percent = 50,
         .timeout_ms = 100,
     };
     action_speaker_config_t config;
     ASSERT_TRUE(action_speaker_config_from_action(&action, &config));
-    ASSERT_EQ(7000, config.frequency_hz);
+    ASSERT_EQ(1000, config.frequency_hz);
 
     action.speaker_volume_percent = 75;
     ASSERT_FALSE(action_speaker_config_from_action(&action, &config));
@@ -95,6 +113,7 @@ static void test_speaker_tone_action_validation_and_playback(void)
         .audio_deinit = fake_speaker_deinit,
         .speaker_amp_set = fake_speaker_amp_set,
         .write_pcm = fake_speaker_write,
+        .drain_pcm = fake_speaker_drain,
         .ctx = &fake,
     };
     ASSERT_EQ(ESP_OK, action_speaker_play_tone_with_ops(&config, &ops));
@@ -102,7 +121,14 @@ static void test_speaker_tone_action_validation_and_playback(void)
     ASSERT_EQ(1, fake.deinit_calls);
     ASSERT_EQ(1, fake.amp_enable_calls);
     ASSERT_EQ(1, fake.amp_disable_calls);
-    ASSERT_TRUE(fake.bytes_written == (1600u + 64u) * sizeof(int16_t));
+    ASSERT_EQ(1600, fake.samples_written);
+    ASSERT_EQ(1, fake.drain_calls);
+
+    fake = (fake_speaker_ctx_t){.drain_result = ESP_ERR_TIMEOUT};
+    ASSERT_EQ(ESP_ERR_TIMEOUT, action_speaker_play_tone_with_ops(&config, &ops));
+    ASSERT_EQ(1, fake.drain_calls);
+    ASSERT_EQ(1, fake.amp_disable_calls);
+    ASSERT_EQ(1, fake.deinit_calls);
 }
 
 static void test_ir_and_hat_are_bounded_or_disabled(void)
